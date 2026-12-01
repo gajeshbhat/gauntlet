@@ -78,3 +78,18 @@ def test_bad_bytes_below_the_first_lines_are_refused_too(tmp_path: Path) -> None
     path.write_bytes(b"x = 1\ny = 2\nz = '\xff'\n")
     with pytest.raises(ValueError, match="not valid UTF-8"):
         read_text(path, 1000)
+
+
+@pytest.mark.parametrize("newline", [b"\r", b"\r\n"])
+@pytest.mark.parametrize("start", [b"", b"#!x", b"\xef\xbb\xbf"])
+def test_an_encoding_is_seen_whatever_ends_the_line_before_it(tmp_path: Path, start: bytes, newline: bytes) -> None:
+    path = tmp_path / "a.py"
+    path.write_bytes(start + newline + b"# coding: utf-7\n# +AAo-hidden = 1+AAo-\n")
+    with pytest.raises(ValueError, match="declares another encoding"):
+        read_text(path, 1000)
+
+
+def test_python_does_run_what_such_a_source_hides() -> None:
+    namespace: dict[str, object] = {}
+    exec(compile(b"\r# coding: utf-7\n# +AAo-hidden = 1+AAo-\n", "a.py", "exec"), namespace)
+    assert namespace["hidden"] == 1

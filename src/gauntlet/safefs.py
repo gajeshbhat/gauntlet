@@ -43,11 +43,11 @@ def read_text(path: Path, limit: int) -> str:
     size = path.stat().st_size
     if size > limit:
         raise GauntletError(f"{path} is {size} bytes, over the {limit} byte limit")
-    data = path.read_bytes()
+    # As Python does, before it looks for an encoding: a lone \r ends a line too, and could push one out of sight.
+    data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     if not _is_utf8(data):
         raise GauntletError(f"{path} is not valid UTF-8, or declares another encoding")
     try:
-        text = data.decode("utf-8-sig")
+        return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise GauntletError(f"{path} is not valid UTF-8, or declares another encoding") from None
-    return text.replace("\r\n", "\n").replace("\r", "\n")
