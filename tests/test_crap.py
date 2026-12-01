@@ -41,30 +41,30 @@ def test_rejects_coverage_out_of_range(coverage: float) -> None:
 
 # ---- per function
 def test_covered_function_scores_its_complexity() -> None:
-    (f,) = function_findings("m.py", SIMPLE, {1: 1, 2: 1})
+    (f,) = function_findings(SIMPLE, {1: 1, 2: 1})
     assert f == Finding(name="f", line=1, complexity=1, coverage=1.0, crap=1.0)
 
 
 def test_only_executable_lines_count_toward_coverage() -> None:
     hits = {1: 1, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0}  # lines 1-8, one hit
-    (f,) = function_findings("m.py", BRANCHY, hits)
+    (f,) = function_findings(BRANCHY, hits)
     assert f.complexity == 4
     assert f.coverage == pytest.approx(1 / 8)
     assert f.crap == pytest.approx(4**2 * (1 - 1 / 8) ** 3 + 4)
 
 
 def test_lines_that_are_not_code_do_not_dilute_coverage() -> None:
-    (f,) = function_findings("m.py", BRANCHY, {2: 1, 3: 1})  # only 2 executable lines known, both hit
+    (f,) = function_findings(BRANCHY, {2: 1, 3: 1})  # only 2 executable lines known, both hit
     assert f.coverage == 1.0
 
 
 def test_function_without_executable_lines_counts_as_covered() -> None:
-    (f,) = function_findings("m.py", SIMPLE, {})
+    (f,) = function_findings(SIMPLE, {})
     assert f.coverage == 1.0
 
 
 def test_methods_are_named_with_their_class() -> None:
-    (f,) = function_findings("m.py", "class A:\n    def m(self):\n        return 1\n", {2: 1, 3: 1})
+    (f,) = function_findings("class A:\n    def m(self):\n        return 1\n", {2: 1, 3: 1})
     assert f.name.endswith("m")
     assert f.line == 2
 
@@ -72,13 +72,13 @@ def test_methods_are_named_with_their_class() -> None:
 def test_coverage_is_per_function_not_per_file() -> None:
     src = SIMPLE + "\n" + BRANCHY.replace("g", "h", 1)
     hits = {1: 1, 2: 1, **{n: 0 for n in range(4, 12)}}
-    covered, risky = function_findings("m.py", src, hits)
+    covered, risky = function_findings(src, hits)
     assert (covered.coverage, risky.coverage) == (1.0, 0.0)
 
 
 def test_adjacent_functions_do_not_share_lines() -> None:
     src = "def f():\n    return 1\ndef g():\n    return 2\n"
-    f, g = function_findings("m.py", src, {1: 1, 2: 1, 3: 0, 4: 0})
+    f, g = function_findings(src, {1: 1, 2: 1, 3: 0, 4: 0})
     assert (f.coverage, g.coverage) == (1.0, 0.0)
 
 
@@ -148,6 +148,11 @@ def test_oversized_source_is_rejected(tmp_path: Path) -> None:
         check(tmp_path, {"mod.py": {1: 1}}, 8, Scope(), max_bytes=10)
 
 
+def test_source_python_cannot_parse_is_an_error_not_a_file_without_functions(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"^cannot analyse mod\.py: SyntaxError$"):
+        check(project(tmp_path, "def f(:\n"), {"mod.py": {1: 1}}, 8, Scope())
+
+
 def test_source_that_is_not_text_is_an_error(tmp_path: Path) -> None:
     (tmp_path / "mod.py").write_bytes(b"\xff\xfe\x00")
     with pytest.raises(ValueError, match="not valid UTF-8"):
@@ -183,7 +188,7 @@ def test_a_report_matching_no_source_file_is_an_error_not_a_pass(tmp_path: Path)
 
 
 def test_python_stub_files_with_no_functions_stay_clean() -> None:
-    assert function_findings("stub.py", "X = 1\nclass A: ...\n", None) == []
+    assert function_findings("X = 1\nclass A: ...\n", None) == []
 
 
 def test_a_function_with_branches_but_no_measured_lines_counts_as_uncovered(tmp_path: Path) -> None:

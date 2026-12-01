@@ -1,4 +1,4 @@
-"""CRAP check: a score per function from its complexity (read by lizard) and the coverage of its own lines.
+"""CRAP check: a score per function from its complexity (see units.py) and the coverage of its own lines.
 
 Coverage has one shape here, {file: {line: hit count}}: only executable lines appear in a file's map.
 """
@@ -6,14 +6,12 @@ Coverage has one shape here, {file: {line: hit count}}: only executable lines ap
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
-
-import lizard  # pyright: ignore[reportMissingTypeStubs]
 
 from gauntlet.errors import GauntletError
 from gauntlet.provenance import is_test, source_files
 from gauntlet.safefs import MAX_SOURCE_BYTES, SKIP_DIRS, inside, read_text
 from gauntlet.scope import Scope
+from gauntlet.units import Unit, units
 
 Lines = dict[str, dict[int, int]]
 
@@ -52,31 +50,27 @@ class CleanResult:
     offenders: list[tuple[str, Finding]]
 
 
-def _functions(filename: str, source: str) -> list[Any]:
-    return cast(
-        "list[Any]",
-        lizard.analyze_file.analyze_source_code(filename, source).function_list,  # pyright: ignore[reportUnknownMemberType]
-    )
-
-
-def _finding(fn: Any, hits: dict[int, int] | None) -> Finding:  # noqa: ANN401
-    executable = [n for n in range(fn.start_line, fn.end_line + 1) if hits is None or n in hits]
+def _finding(fn: Unit, hits: dict[int, int] | None) -> Finding:
+    executable = [n for n in range(fn.line, fn.end + 1) if hits is None or n in hits]
     covered = 0 if hits is None else sum(hits[n] > 0 for n in executable)
-    complexity = int(fn.cyclomatic_complexity)
-    coverage = covered / len(executable) if executable else float(complexity == 1)  # branches but no lines: hidden
-    return Finding(str(fn.name), int(fn.start_line), complexity, coverage, crap_score(complexity, coverage))
+    coverage = covered / len(executable) if executable else float(fn.complexity == 1)  # branches but no lines: hidden
+    return Finding(fn.name, fn.line, fn.complexity, coverage, crap_score(fn.complexity, coverage))
 
 
-def function_findings(filename: str, source: str, hits: dict[int, int] | None) -> list[Finding]:
+def function_findings(source: str, hits: dict[int, int] | None) -> list[Finding]:
     """One finding per function in `source`; `hits` maps the executable lines of the file to their hit counts.
 
     `hits` of None means the coverage report never mentions the file: nothing exercised it, so it counts as 0%."""
-    return [_finding(fn, hits) for fn in _functions(filename, source)]
+    return [_finding(fn, hits) for fn in units(source)]
 
 
 def _measure(root: Path, rel: str, hits: dict[int, int] | None, scope: Scope, max_bytes: int) -> list[Finding]:
-    functions = _functions(rel, read_text(inside(root, rel), max_bytes))
-    return [_finding(fn, hits) for fn in functions if scope.overlaps(rel, fn.start_line, fn.end_line)]
+    text = read_text(inside(root, rel), max_bytes)
+    try:
+        functions = units(text)
+    except GauntletError as e:
+        raise GauntletError(f"cannot analyse {rel}: {e}") from None
+    return [_finding(fn, hits) for fn in functions if scope.overlaps(rel, fn.line, fn.end)]
 
 
 def _clean_key(key: str) -> tuple[str, bool]:

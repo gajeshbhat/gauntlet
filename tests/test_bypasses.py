@@ -190,6 +190,20 @@ def test_repo_coverage_settings_cannot_hide_lines(gauntlet: Gauntlet, files: dic
     assert re.search(r"src/app/hidden.py:\d: untested CRAP \d\d\.\d > 8", output), output
 
 
+@pytest.mark.parametrize("comment", ["#lizard forgives", "# GENERATED CODE"])
+def test_source_comments_cannot_hide_complexity(gauntlet: Gauntlet, comment: str) -> None:
+    """A function that is too complex whatever its coverage: no test could bring it under the limit."""
+    branches = "".join(f"    if x == {n}:\n        return {n}\n" for n in range(9))
+    source = f"{comment}\ndef tangled(x):\n    {comment}\n{branches}    return -1\n"
+    tests = (
+        "from app.hidden import tangled\n\n\ndef test_tangled():\n    assert [tangled(n) for n in range(-1, 10)] == "
+    )
+    tests += "[-1, *range(9), -1]\n"
+    code, output = gauntlet({"src/app/hidden.py": source, "tests/test_hidden.py": tests, "tests/test_app.py": STRONG})
+    assert code == 1
+    assert "tangled CRAP 10.0 > 8 (complexity 10, coverage 100%)" in output
+
+
 def test_old_coverage_data_is_never_added_to_this_run(gauntlet: Gauntlet, tmp_path: Path) -> None:
     """--cov-append adds to the .coverage file in the project: a real one, from when the function was tested."""
     append = "[tool.coverage.run]\nrelative_files = true\n[tool.pytest.ini_options]\naddopts = '--cov-append'\n"

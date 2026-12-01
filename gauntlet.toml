@@ -18,6 +18,7 @@ order = [
   "gauntlet.config",
   "gauntlet.scope",
   "gauntlet.steps",
+  "gauntlet.units",
   "gauntlet.results",
   "gauntlet.safefs",
   "gauntlet.errors",
