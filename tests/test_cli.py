@@ -171,23 +171,28 @@ def test_a_report_that_is_not_text_is_an_error(root: Path, monkeypatch: pytest.M
 
 
 # ---- layers
-LAYERS = '[layers]\norder = ["web", "domain"]\n'
+LAYERS = 'src = "."\n[layers]\norder = ["app.web", "app.domain"]\n'
+APP = {"gauntlet.toml": LAYERS, "app/__init__.py": "", "app/web.py": "", "app/domain.py": ""}
 
 
 def test_layers_are_checked(root: Path, capsys: Out) -> None:
-    write(root, {"gauntlet.toml": LAYERS, "web/v.py": "", "domain/m.py": "from web import v\n"})
-    assert main(["run", str(root)]) == 1
-    out = capsys.readouterr().out
-    assert "domain/m.py:1: domain imports outer layer web" in out
-    assert "arch: 2 module(s) checked, 1 violation(s)" in out
-    write(root, {"domain/m.py": ""})
+    write(root, {**APP, "app/web.py": "from app import domain\n"})
     assert main(["run", str(root)]) == 0
+    assert "arch: 3 module(s) checked, 0 violation(s)" in capsys.readouterr().out
 
 
-def test_layers_that_match_nothing_are_an_error(root: Path, capsys: Out) -> None:
+def test_layer_violation_through_unlisted_module_fails(root: Path, capsys: Out) -> None:
+    write(root, {**APP, "app/helper.py": "import app.web\n", "app/domain.py": "\nfrom app import helper\n"})
+    assert main(["run", str(root)]) == 1
+    chain = "(app.domain -> app.helper -> app.web)"
+    assert f"app/domain.py:2: app.domain imports outer layer app.web {chain}" in capsys.readouterr().out
+    assert results(root)["arch"]["stats"] == {"modules": 4, "violations": 1}
+
+
+def test_layers_that_do_not_exist_are_an_error(root: Path, capsys: Out) -> None:
     write(root, {"gauntlet.toml": LAYERS})
     assert main(["run", str(root)]) == 2
-    assert "no module under . belongs to any configured layer" in capsys.readouterr().err
+    assert "cannot check the layers: " in capsys.readouterr().err
 
 
 def test_a_policy_can_require_layers(root: Path, capsys: Out, write_policy: WritePolicy) -> None:

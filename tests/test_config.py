@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet.config import Config, Rule, load
+from gauntlet.config import Config, load
 
 
 def write(tmp_path: Path, text: str) -> Path:
@@ -110,20 +110,10 @@ def test_every_error_names_the_file(tmp_path: Path, text: str) -> None:
         load(path)
 
 
-def test_roots_and_forbid_rules(tmp_path: Path) -> None:
-    text = (
-        'language = "python"\n[layers]\nroots = ["a/src", "b/src"]\nforbid = ["x -> y", "p.q -> p except p.q, p.r"]\n'
-    )
-    cfg = load(write(tmp_path, text))
-    assert cfg.roots == ("a/src", "b/src")
-    assert cfg.forbid == (Rule("x", "y"), Rule("p.q", "p", ("p.q", "p.r")))
-
-
-@pytest.mark.parametrize("rule", ["x", "x -> ", "x -> y except", "x -> y -> z", "x->y", " -> y"])
-def test_bad_forbid_rules_are_rejected(tmp_path: Path, rule: str) -> None:
-    text = f'language = "python"\n[layers]\nforbid = ["{rule}"]\n'
-    with pytest.raises(ValueError, match=rf"^{tmp_path}/gauntlet.toml: forbid rule {rule!r} must look like"):
-        load(write(tmp_path, text))
+@pytest.mark.parametrize("setting", ['roots = ["a/src"]', 'forbid = ["x -> y"]'])
+def test_layer_settings_that_are_gone_are_an_error_never_silently_ignored(tmp_path: Path, setting: str) -> None:
+    with pytest.raises(ValueError, match=r"unknown key\(s\) (roots|forbid) in \[layers\]"):
+        load(write(tmp_path, f"[layers]\n{setting}\n"))
 
 
 def test_without_a_config_everything_is_a_default_and_src_is_detected(tmp_path: Path) -> None:

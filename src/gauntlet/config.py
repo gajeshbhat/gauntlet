@@ -1,6 +1,5 @@
 """Per-repo `gauntlet.toml` (optional). Strict: unknown keys and wrong types are errors, never silently ignored."""
 
-import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,19 +11,9 @@ KEYS = {
     "": {"language", "src", "crap", "mutation", "layers"},
     "crap": {"max"},
     "mutation": {"min_score"},
-    "layers": {"order", "roots", "forbid"},
+    "layers": {"order"},
 }
 NOT_SOURCE = {"tests", "test", "docs", "doc", "examples", "benchmarks", "scripts", "build", "dist"}
-RULE = re.compile(r"^(\S+) -> (\S+)(?: except (\S+(?:, \S+)*))?$")  # "A -> B" or "A -> B except C, D"
-
-
-@dataclass(frozen=True)
-class Rule:
-    """Modules under `source` may not import anything under `target`, except what is under one of `allow`."""
-
-    source: str
-    target: str
-    allow: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -33,8 +22,6 @@ class Config:
     mutation_min: int = 90
     layers: tuple[str, ...] = ()  # outermost first; dependencies only point inward
     src: str = "."  # the code to mutate; module names start here
-    roots: tuple[str, ...] = ()  # several such roots (e.g. one per package); empty means just `src`
-    forbid: tuple[Rule, ...] = ()  # imports banned even where the layers would allow them
     explicit: frozenset[str] = frozenset()  # sections the repo set itself ("crap", "mutation"); the rest are defaults
 
 
@@ -82,16 +69,6 @@ def strings(path: Path, table: dict[str, Any], key: str, default: tuple[str, ...
     return tuple(str(x) for x in value)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
 
 
-def _rules(path: Path, table: dict[str, Any]) -> tuple[Rule, ...]:
-    rules: list[Rule] = []
-    for text in strings(path, table, "forbid", (), "layers.forbid"):
-        m = RULE.match(text)
-        if m is None:
-            raise GauntletError(f"{path}: forbid rule {text!r} must look like 'A -> B' or 'A -> B except C, D'")
-        rules.append(Rule(m[1], m[2], tuple(m[3].split(", ")) if m[3] else ()))
-    return tuple(rules)
-
-
 def source_dir(root: Path) -> str:
     """`src` for a src layout; the one top-level package of a flat layout; else the project root."""
     if (root / "src").is_dir():
@@ -114,7 +91,5 @@ def load(path: Path) -> Config:
         mutation_min=integer(path, sections["mutation"], "min_score", Config.mutation_min, 0, 100),
         layers=strings(path, sections["layers"], "order", (), "layers.order"),
         src=_text(path, top, "src", source_dir(path.parent)),
-        roots=strings(path, sections["layers"], "roots", (), "layers.roots"),
-        forbid=_rules(path, sections["layers"]),
         explicit=frozenset(n for n, key in (("crap", "max"), ("mutation", "min_score")) if key in sections[n]),
     )

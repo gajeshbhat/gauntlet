@@ -1,4 +1,4 @@
-# Outermost first; imports may only point down this list.
+# Outermost first; imports may only point down this list, directly or through other modules.
 [layers]
 order = [
   "gauntlet.cli",
@@ -9,10 +9,10 @@ order = [
   "gauntlet.report",
   "gauntlet.crap",
   "gauntlet.mutation",
-  "gauntlet.changed",
-  "gauntlet.arch",
-  "gauntlet.imports",
   "gauntlet.exclusions",
+  "gauntlet.arch",
+  "gauntlet.layers",
+  "gauntlet.changed",
   "gauntlet.snapshot",
   "gauntlet.policy",
   "gauntlet.provenance",

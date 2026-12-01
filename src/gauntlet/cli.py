@@ -32,11 +32,8 @@ def _arch(run: Run) -> GateResult:
     cfg = run.cfg
     if not cfg.layers:
         return GateResult("arch", not run.policy.require_arch, "arch: skipped (no layers configured)", skipped=True)
-    result = arch.check_roots(run.root, cfg.roots or (cfg.src,), cfg.layers, cfg.forbid)
-    found = tuple(
-        f"{v.path}:{v.line}: {v.source} imports {'forbidden' if v.forbidden else 'outer layer'} {v.target}"
-        for v in result.violations
-    )
+    result = arch.check(run.root, cfg.src, cfg.layers)
+    found = tuple(result.violations)
     summary = f"arch: {result.modules} module(s) checked, {len(found)} violation(s)"
     return GateResult("arch", not found, summary, found, {"modules": result.modules, "violations": len(found)})
 
