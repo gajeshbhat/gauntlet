@@ -1,188 +1,66 @@
+"""`gauntlet run` and `gauntlet pin`, with a stand-in for the sandbox (the real tools: test_bypasses.py)."""
+
+import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
-from helpers import (
-    BRANCHY,
-    Out,
-    committed_py_project,
-    git,
-    project,
-    py_project,
-)
+from helpers import BRANCHY, Out, RunSandbox, broken_sandbox, commit_all, committed_py_project, sandbox_factory
 
-from gauntlet import cli
+from gauntlet import cli, output
 from gauntlet.cli import main
 from gauntlet.openshell import OpenShellSandbox
 from gauntlet.policy import Policy
-from gauntlet.sandbox import LocalSandbox
+from gauntlet.provenance import fingerprint
+from gauntlet.sandbox import ExecResult, LocalSandbox
 from gauntlet.steps import IMAGE
+
+WritePolicy = Callable[[str], Path]
+
+
+@pytest.fixture
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A committed project whose one function is fully covered and has 9 of 10 mutants caught."""
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", sandbox_factory())
+    (tmp_path / "repo").mkdir()
+    return committed_py_project(tmp_path / "repo", "")
+
+
+def write(root: Path, files: Mapping[str, str]) -> None:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    commit_all(root)
+
+
+def results(root: Path) -> dict[str, dict[str, object]]:
+    return {r["gate"]: r for r in json.loads((root / ".gauntlet" / "results.json").read_text())}
 
 
 # ---- usage and errors
-def test_unknown_gate_exits_with_usage_error() -> None:
+@pytest.mark.parametrize(
+    "argv",
+    [[], ["bogus"], ["check"], ["stamp"], ["init"], ["clean"], ["run", "--artifacts", "x"], ["run", "--source", "x"],
+     ["run", "--out", "x"], ["run", "--report", "x"], ["pin", "--only", "x"], ["pin", "--changed"],
+     ["pin", "--sandbox", "local"], ["run", "--sandbox", "docker"]],
+)  # fmt: skip
+def test_only_run_and_pin_exist_each_with_its_own_options(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as e:
-        main(["bogus"])
+        main(argv)
     assert e.value.code == 2
 
 
-def test_usage_names_the_program(capsys: Out) -> None:
-    with pytest.raises(SystemExit):
-        main(["--help"])
-    assert capsys.readouterr().out.startswith("usage: gauntlet")
-
-
-def test_arch_without_a_config_exits_2(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    assert cli_run("arch", tmp_path) == 2
-    assert "gauntlet.toml" in capsys.readouterr().err
-
-
-def test_bad_scope_is_a_usage_error(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    assert cli_run("clean", py_project(tmp_path), "--only", "x.py:9-1") == 2
-    assert "scope" in capsys.readouterr().err
-
-
-def test_root_defaults_to_current_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli_run: Callable[..., int]
-) -> None:
-    py_project(tmp_path, covered=True)
-    monkeypatch.chdir(tmp_path)
-    assert cli_run("clean") == 0
-
-
-def test_malformed_input_is_a_clean_error(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path)
-    (tmp_path / "coverage.json").write_text("{}")
-    assert cli_run("clean", tmp_path) == 2
-    assert "cannot read coverage.json" in capsys.readouterr().err
-
-
-# ---- arch
-def test_arch_fails_on_outward_import(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "python"\n[layers]\norder = ["web", "domain"]\n')
-    (tmp_path / "web").mkdir()
-    (tmp_path / "domain").mkdir()
-    (tmp_path / "web" / "v.py").write_text("")
-    (tmp_path / "domain" / "m.py").write_text("from web import v\n")
-    assert cli_run("arch", tmp_path) == 1
+def test_usage_and_version(capsys: Out) -> None:
+    for flag in ("--help", "--version"):
+        with pytest.raises(SystemExit) as e:
+            main([flag])
+        assert e.value.code == 0
     out = capsys.readouterr().out
-    assert "domain/m.py:1: domain imports outer layer web" in out
-    assert "arch: 2 module(s) checked, 1 violation(s)" in out
-
-
-def test_arch_checks_every_root_and_enforces_forbid_rules(
-    tmp_path: Path, capsys: Out, cli_run: Callable[..., int]
-) -> None:
-    toml = 'language = "python"\n[layers]\norder = ["web", "domain"]\nroots = ["a", "b"]\nforbid = ["web -> domain"]\n'
-    project(tmp_path, toml)
-    (tmp_path / "a" / "web").mkdir(parents=True)
-    (tmp_path / "b" / "domain").mkdir(parents=True)
-    (tmp_path / "a" / "web" / "v.py").write_text("import domain.m\n")
-    (tmp_path / "b" / "domain" / "m.py").write_text("")
-    assert cli_run("arch", tmp_path) == 1
-    out = capsys.readouterr().out
-    assert "web/v.py:1: web.v imports forbidden domain" in out
-    assert "arch: 2 module(s) checked, 1 violation(s)" in out
-
-
-def test_arch_passes_a_clean_tree(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "python"\n[layers]\norder = ["web", "domain"]\n')
-    (tmp_path / "domain").mkdir()
-    (tmp_path / "domain" / "m.py").write_text("")
-    assert cli_run("arch", tmp_path) == 0
-
-
-def test_arch_without_layers_is_an_error_not_a_pass(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "python"\n')
-    assert cli_run("arch", tmp_path) == 2
-    assert "no layers configured" in capsys.readouterr().err
-
-
-def test_arch_with_layers_matching_nothing_is_an_error(
-    tmp_path: Path, capsys: Out, cli_run: Callable[..., int]
-) -> None:
-    project(tmp_path, 'language = "python"\n[layers]\norder = ["web", "domain"]\n')
-    (tmp_path / "other.py").write_text("")
-    assert cli_run("arch", tmp_path) == 2
-    assert "no module under . belongs to any configured layer" in capsys.readouterr().err
-
-
-# ---- clean
-def test_clean_fails_on_risky_function(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    assert cli_run("clean", py_project(tmp_path)) == 1
-    out = capsys.readouterr().out
-    assert "mod.py:1: g CRAP" in out
-    assert "clean: 1 function(s) checked, 1 over CRAP 8" in out
-
-
-def test_clean_passes_when_functions_are_covered(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    assert cli_run("clean", py_project(tmp_path, covered=True)) == 0
-
-
-def test_clean_without_coverage_exits_2(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "python"\n')
-    assert cli_run("clean", tmp_path) == 2
-    assert "coverage.json not found; produce it with: gauntlet run" in capsys.readouterr().err
-
-
-def test_clean_with_empty_coverage_is_an_error_not_a_pass(
-    tmp_path: Path, capsys: Out, cli_run: Callable[..., int]
-) -> None:
-    py_project(tmp_path)
-    (tmp_path / "coverage.json").write_text('{"files": {}}')
-    assert cli_run("clean", tmp_path) == 2
-    assert "mentions no source file of this project" in capsys.readouterr().err
-
-
-def test_clean_scope_that_matches_nothing_is_an_error(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    assert cli_run("clean", py_project(tmp_path), "--only", "other.py") == 2
-    assert "no functions were evaluated" in capsys.readouterr().err
-
-
-def test_clean_scope_ranges(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path)
-    assert cli_run("clean", tmp_path, "--only", "mod.py:1-1") == 1
-    assert cli_run("clean", tmp_path, "--only", "mod.py:1-9") == 1
-
-
-def test_artifacts_can_live_elsewhere(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    root, art = tmp_path / "pilot", tmp_path / "art"
-    art.mkdir()
-    root.mkdir()
-    py_project(root)
-    (art / "coverage.json").write_text((root / "coverage.json").read_text())
-    (root / "coverage.json").unlink()
-    assert cli_run("clean", root, "--artifacts", art) == 1
-    assert "g CRAP" in capsys.readouterr().out
-
-
-# ---- harden
-MUTMUT = "p.x_a__mutmut_1: killed\np.x_a__mutmut_2: survived\n"
-
-
-def test_harden_fails_below_threshold(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "python"\n[mutation]\nmin_score = 90\n')
-    (tmp_path / "mutmut-results.txt").write_text(MUTMUT)
-    assert cli_run("harden", tmp_path) == 1
-    out = capsys.readouterr().out
-    assert "p.x_a__mutmut_2: survived" in out
-    assert "mutation score 50.0% < 90%" in out
-
-
-def test_harden_passes_at_threshold(tmp_path: Path, capsys: Out, write_policy: Callable[[str], Path]) -> None:
-    project(tmp_path, 'language = "python"\n[mutation]\nmin_score = 50\n')
-    (tmp_path / "mutmut-results.txt").write_text(MUTMUT)
-    pol = write_policy("allow_unstamped = true\nmutation_floor = 50\n")
-    assert main(["harden", str(tmp_path), "--policy", str(pol)]) == 0
-    assert "mutation score 50.0% >= 50%" in capsys.readouterr().out
-
-
-def test_harden_never_executes_anything_on_the_host(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "python"\n')
-    assert cli_run("harden", tmp_path) == 2
-    assert capsys.readouterr().err.endswith("mutmut-results.txt not found; produce it with: gauntlet run\n")
+    assert out.startswith("usage: gauntlet")
+    assert out.endswith(f"gauntlet {version('gauntlet')}\n")
 
 
 @pytest.mark.parametrize(
@@ -191,284 +69,338 @@ def test_harden_never_executes_anything_on_the_host(tmp_path: Path, capsys: Out,
         (ValueError("Expecting value"), "gauntlet: malformed input: Expecting value\n"),
         (TypeError("bad"), "gauntlet: malformed input: bad\n"),
         (KeyError("files"), "gauntlet: malformed input, missing 'files'\n"),
+        (OSError("disk"), "gauntlet: disk\n"),
     ],
 )
-def test_an_artifact_the_reader_chokes_on_is_named_malformed_input(
+def test_errors_are_prefixed_and_exit_2(
     monkeypatch: pytest.MonkeyPatch, capsys: Out, error: Exception, message: str
 ) -> None:
     def boom(args: object) -> int:
         raise error
 
     monkeypatch.setattr(cli, "_dispatch", boom)
-    assert main(["clean"]) == 2
+    assert main(["run"]) == 2
     assert capsys.readouterr().err == message
 
 
-# ---- check, exclusions, json
-def test_check_runs_arch_clean_and_exclusions(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path, 'language = "python"\n[layers]\norder = ["web", "domain"]\n')
-    (tmp_path / "domain").mkdir()
-    (tmp_path / "domain" / "m.py").write_text("import web\n")
-    assert cli_run("check", tmp_path) == 1
+def test_a_directory_that_is_no_repository_is_an_error(tmp_path: Path, capsys: Out) -> None:
+    assert main(["run", str(tmp_path)]) == 2
+    assert "is not a git repository" in capsys.readouterr().err
+
+
+def test_bad_scope_is_an_error(root: Path, capsys: Out) -> None:
+    assert main(["run", str(root), "--only", "x.py:9-1"]) == 2
+    assert "bad scope entry" in capsys.readouterr().err
+
+
+# ---- a run
+def test_a_run_needs_no_config_and_reports_every_check(root: Path, capsys: Out) -> None:
+    (root / "gauntlet.toml").unlink()
+    assert main(["run", str(root)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        "arch: skipped (no layers configured)",
+        "crap: 1 function(s) checked, 0 over CRAP 8",
+        "exclusions: 0 `no mutate` comment(s) (budget 0), 0 block or start/end (never allowed)",
+        "p.y: survived",
+        "mutation score 90.0% >= 90%",
+        f"evidence: {root / '.gauntlet' / 'EVIDENCE.md'}",
+    ]
+    assert "gauntlet: mutating the code under '.'" in captured.err
+    assert "none (no gauntlet.toml: defaults)" in (root / ".gauntlet" / "EVIDENCE.md").read_text()
+
+
+def test_the_root_defaults_to_the_current_directory(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(root)
+    assert main(["run"]) == 0
+
+
+def test_results_json_has_every_field(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", sandbox_factory(covered=False))
+    write(root, {"gauntlet.toml": ""})
+    assert main(["run", str(root)]) == 1
+    text = (root / ".gauntlet" / "results.json").read_text()
+    assert text.startswith('[\n  {\n    "gate": "arch",\n') and text.endswith("]\n")
+    assert list(results(root).values()) == [
+        {"gate": "arch", "ok": True, "summary": "arch: skipped (no layers configured)", "findings": [], "stats": {},
+         "skipped": True},
+        {"gate": "crap", "ok": False, "summary": "crap: 1 function(s) checked, 1 over CRAP 8",
+         "findings": ["mod.py:1: g CRAP 60.7 > 8 (complexity 8, coverage 6%)"],
+         "stats": {"functions": 1, "over": 1}, "skipped": False},
+        {"gate": "exclusions", "ok": True,
+         "summary": "exclusions: 0 `no mutate` comment(s) (budget 0), 0 block or start/end (never allowed)",
+         "findings": [], "stats": {"single": 0, "regions": 0}, "skipped": False},
+        {"gate": "mutation", "ok": True, "summary": "mutation score 90.0% >= 90%", "findings": ["p.y: survived"],
+         "stats": {"score": 90.0, "caught": 9, "total": 10}, "skipped": False},
+    ]  # fmt: skip
+
+
+def test_the_mutation_floor_is_enforced(root: Path, capsys: Out, write_policy: WritePolicy) -> None:
+    assert main(["run", str(root), "--policy", str(write_policy("mutation_floor = 91\n"))]) == 1
+    assert "mutation score 90.0% < 91%" in capsys.readouterr().out
+
+
+def test_a_scope_that_touches_no_function_is_an_error(root: Path, capsys: Out) -> None:
+    assert main(["run", str(root), "--only", "mod.py:500-600"]) == 2
+    assert "no functions were evaluated: the scope touches none" in capsys.readouterr().err
+
+
+def answering(reply: Callable[[Sequence[str], ExecResult], ExecResult]) -> Callable[[Path, Policy], RunSandbox]:
+    """A stand-in sandbox whose every answer goes through `reply`."""
+
+    class Box(RunSandbox):
+        def exec(
+            self, argv: Sequence[str], env: Mapping[str, str | None] | None = None, timeout: int = 600
+        ) -> ExecResult:
+            return reply(argv, super().exec(argv, env, timeout))
+
+    return lambda project, policy: Box(project)  # noqa: ARG005
+
+
+def test_a_report_that_is_not_text_is_an_error(root: Path, monkeypatch: pytest.MonkeyPatch, capsys: Out) -> None:
+    class Binary(RunSandbox):
+        def fetch(self, subdir: str) -> None:
+            (self.project / subdir / "coverage.json").write_bytes(b"\xff\xfe")
+
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", lambda project, policy: Binary(project))  # pyright: ignore
+    assert main(["run", str(root)]) == 2
+    assert "malformed input: 'utf-8' codec can't decode" in capsys.readouterr().err
+
+
+# ---- layers
+LAYERS = '[layers]\norder = ["web", "domain"]\n'
+
+
+def test_layers_are_checked(root: Path, capsys: Out) -> None:
+    write(root, {"gauntlet.toml": LAYERS, "web/v.py": "", "domain/m.py": "from web import v\n"})
+    assert main(["run", str(root)]) == 1
     out = capsys.readouterr().out
-    assert "imports outer layer" in out
-    assert "clean:" in out
-    assert "exclusions:" in out
+    assert "domain/m.py:1: domain imports outer layer web" in out
+    assert "arch: 2 module(s) checked, 1 violation(s)" in out
+    write(root, {"domain/m.py": ""})
+    assert main(["run", str(root)]) == 0
 
 
-def test_check_skips_arch_visibly_when_no_layers(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path, covered=True)
-    assert cli_run("check", tmp_path) == 0
+def test_layers_that_match_nothing_are_an_error(root: Path, capsys: Out) -> None:
+    write(root, {"gauntlet.toml": LAYERS})
+    assert main(["run", str(root)]) == 2
+    assert "no module under . belongs to any configured layer" in capsys.readouterr().err
+
+
+def test_a_policy_can_require_layers(root: Path, capsys: Out, write_policy: WritePolicy) -> None:
+    assert main(["run", str(root), "--policy", str(write_policy("require_arch = true\n"))]) == 1
     assert "arch: skipped (no layers configured)" in capsys.readouterr().out
 
 
-def test_line_pragmas_have_a_budget_of_none_unless_the_policy_gives_one(
-    tmp_path: Path, write_policy: Callable[[str], Path], capsys: Out
-) -> None:
-    py_project(tmp_path, covered=True)
-    (tmp_path / "mod.py").write_text(BRANCHY + "x = 1  # pragma: no mutate\n")
-    assert main(["exclusions", str(tmp_path), "--policy", str(write_policy(""))]) == 1
-    assert "exclusions: 1 `no mutate` comment(s) (budget 0), 0 block" in capsys.readouterr().out
-    assert main(["exclusions", str(tmp_path), "--policy", str(write_policy("max_exclusions = 1\n"))]) == 0
+# ---- pragmas
+def test_line_pragmas_need_a_budget_from_the_policy(root: Path, capsys: Out, write_policy: WritePolicy) -> None:
+    write(root, {"mod.py": BRANCHY + "x = 1  # pragma: no mutate\n"})
+    assert main(["run", str(root)]) == 1
+    assert "mod.py:17: x = 1  # pragma: no mutate\nexclusions: 1 `no mutate`" in capsys.readouterr().out
+    assert main(["run", str(root), "--policy", str(write_policy("max_exclusions = 1\n"))]) == 0
 
 
-def test_no_budget_allows_a_region_pragma(tmp_path: Path, write_policy: Callable[[str], Path], capsys: Out) -> None:
-    py_project(tmp_path, covered=True)
-    (tmp_path / "mod.py").write_text(BRANCHY + "# pragma: no mutate block\nx = 1\n")
-    assert main(["exclusions", str(tmp_path), "--policy", str(write_policy("max_exclusions = 99\n"))]) == 1
+def test_no_budget_allows_a_region_pragma(root: Path, capsys: Out, write_policy: WritePolicy) -> None:
+    write(root, {"mod.py": BRANCHY + "# pragma: no mutate block\nx = 1\n"})
+    assert main(["run", str(root), "--policy", str(write_policy("max_exclusions = 99\n"))]) == 1
     out = capsys.readouterr().out
     assert "mod.py:17: # pragma: no mutate block" in out
-    assert out.endswith("(budget 99), 1 block or start/end (never allowed)\n")
+    assert "(budget 99), 1 block or start/end (never allowed)\n" in out
 
 
-def test_json_output(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    out = tmp_path / "result.json"
-    py_project(tmp_path, covered=True)
-    assert cli_run("clean", tmp_path, "--json", out) == 0
-    (result,) = json.loads(out.read_text())
-    assert result["gate"] == "clean"
-    assert result["ok"] is True
-    assert result["stats"]["functions"] == 1
+# ---- what a run leaves behind, and never reads back
+def test_the_evidence_binds_the_results_to_the_source_the_config_and_the_command(root: Path) -> None:
+    before = fingerprint(root)
+    assert main(["run", str(root)]) == 0
+    text = (root / ".gauntlet" / "EVIDENCE.md").read_text()
+    assert f"- Source fingerprint: `{before}`" in text
+    assert hashlib.sha256((root / "gauntlet.toml").read_bytes()).hexdigest() in text
+    assert re.search(r"Generated \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00 by", text)
+    assert "- Scope: all source\n" in text
+    assert f"```\ngauntlet run {root}\n```" in text
+    assert fingerprint(root) == before  # the folder ignores itself: a run never makes the next one stale
+    names = sorted(p.name for p in (root / ".gauntlet").iterdir())
+    assert names == [".gitignore", "EVIDENCE.md", "coverage.json", "mutmut-results.txt", "results.json"]
 
 
-# ---- policy
-def test_repo_cannot_weaken_the_policy(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path, 'language = "python"\n[crap]\nmax = 50\n', covered=True)
-    assert cli_run("clean", tmp_path) == 2
+def test_run_never_reads_an_old_report(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert main(["run", str(root)]) == 0
+    good = {p.name: p.read_bytes() for p in (root / ".gauntlet").iterdir()}
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", sandbox_factory(covered=False))
+    assert main(["run", str(root)]) == 1
+    for name, data in good.items():
+        (root / ".gauntlet" / name).write_bytes(data)
+        (root / name).write_bytes(data)  # next to the sources too
+    assert main(["run", str(root)]) == 1
+
+
+def test_a_run_that_stops_early_leaves_no_older_report(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert main(["run", str(root)]) == 0
+    (root / ".gauntlet" / "mine.txt").write_text("keep")
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", broken_sandbox)
+    assert main(["run", str(root)]) == 2
+    assert sorted(p.name for p in (root / ".gauntlet").iterdir()) == [".gitignore", "mine.txt"]
+
+
+def test_a_config_error_leaves_no_older_report_either(root: Path) -> None:
+    assert main(["run", str(root)]) == 0
+    (root / "gauntlet.toml").write_text("bogus = 1\n")
+    assert main(["run", str(root)]) == 2
+    assert not (root / ".gauntlet" / "EVIDENCE.md").exists()
+
+
+def test_a_linked_output_folder_is_refused(root: Path, tmp_path: Path, capsys: Out) -> None:
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "results.json").write_text("precious")
+    (root / ".gauntlet").symlink_to(victim)
+    assert main(["run", str(root)]) == 2
+    assert ".gauntlet is a symlink" in capsys.readouterr().err
+    assert (victim / "results.json").read_text() == "precious"
+
+
+def test_a_linked_output_file_is_replaced_not_followed(tmp_path: Path) -> None:
+    victim = tmp_path / "victim"
+    victim.write_text("precious")
+    (tmp_path / ".gauntlet").mkdir()
+    for name in (".gitignore", "EVIDENCE.md"):
+        (tmp_path / ".gauntlet" / name).symlink_to(victim)
+    folder = output.write(tmp_path, {"EVIDENCE.md": b"new"})
+    assert (folder / "EVIDENCE.md").read_text() == "new"
+    assert (folder / ".gitignore").read_text() == "*\n"
+    assert victim.read_text() == "precious"
+
+
+# ---- the source may not change during a run
+def test_a_source_change_while_the_tests_run_voids_the_run(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: Out
+) -> None:
+    def meddle(argv: Sequence[str], done: ExecResult) -> ExecResult:  # noqa: ARG001
+        (root / "mod.py").write_text("x = 1\n" + BRANCHY)
+        return done
+
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", answering(meddle))
+    assert main(["run", str(root)]) == 2
+    captured = capsys.readouterr()
+    assert captured.err.endswith("gauntlet: source changed while the gauntlet ran; rerun it\n")
+    assert captured.out == ""  # no verdict is printed for a void run
+    assert not (root / ".gauntlet").exists()
+
+
+def test_a_source_change_while_the_checks_read_it_voids_the_run(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: Out
+) -> None:
+    real = cli.mutation.check
+
+    def meddle(*args: object) -> object:
+        (root / "mod.py").write_text("x = 1\n" + BRANCHY)
+        return real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli.mutation, "check", meddle)
+    assert main(["run", str(root)]) == 2
+    assert "source changed while the gauntlet ran" in capsys.readouterr().err
+
+
+# ---- policy and pins
+def test_the_repo_cannot_weaken_the_policy_but_the_policy_can_tighten(
+    root: Path, capsys: Out, write_policy: WritePolicy
+) -> None:
+    assert main(["run", str(root), "--policy", str(write_policy("crap_ceiling = 7\n"))]) == 1
+    assert "1 over CRAP 7" in capsys.readouterr().out
+    write(root, {"gauntlet.toml": "[crap]\nmax = 50\n"})
+    assert main(["run", str(root)]) == 2
     assert "weaker than the policy ceiling 8" in capsys.readouterr().err
 
 
-def test_policy_tightens_the_default(tmp_path: Path, write_policy: Callable[[str], Path], capsys: Out) -> None:
-    py_project(tmp_path, covered=True)  # g has complexity 8: covered it scores 8
-    pol = write_policy("allow_unstamped = true\ncrap_ceiling = 5\n")
-    assert main(["clean", str(tmp_path), "--policy", str(pol)]) == 1
-    assert "over CRAP 5" in capsys.readouterr().out
-
-
-def test_pin_then_edit_is_refused(tmp_path: Path, capsys: Out, write_policy: Callable[[str], Path]) -> None:
-    py_project(tmp_path, covered=True)
-    pol = write_policy("allow_unstamped = true\n")
-    assert main(["pin", str(tmp_path), "--policy", str(pol)]) == 0
-    assert main(["clean", str(tmp_path), "--policy", str(pol)]) == 0
-    (tmp_path / "gauntlet.toml").write_text('language = "python"\n[crap]\nmax = 7\n')
-    assert main(["clean", str(tmp_path), "--policy", str(pol)]) == 2
-    assert "changed since it was pinned" in capsys.readouterr().err
-
-
-def test_pin_creates_a_missing_policy_file(tmp_path: Path) -> None:
-    py_project(tmp_path)
-    pol = tmp_path / "new" / "policy.toml"
-    assert main(["pin", str(tmp_path), "--policy", str(pol)]) == 0
-    assert "gauntlet.toml" in pol.read_text()
-
-
-def test_missing_explicit_policy_is_an_error(tmp_path: Path, capsys: Out) -> None:
-    py_project(tmp_path)
-    assert main(["clean", str(tmp_path), "--policy", str(tmp_path / "nope.toml")]) == 2
+def test_a_missing_explicit_policy_is_an_error(root: Path, tmp_path: Path, capsys: Out) -> None:
+    assert main(["run", str(root), "--policy", str(tmp_path / "nope.toml")]) == 2
     assert "nope.toml" in capsys.readouterr().err
 
 
-# ---- provenance
-def test_unstamped_artifacts_are_refused_by_default(tmp_path: Path, capsys: Out) -> None:
-    py_project(tmp_path, covered=True)
-    assert main(["clean", str(tmp_path)]) == 2
-    assert "not stamped" in capsys.readouterr().err
+def test_a_pinned_config_may_not_change_or_disappear(root: Path, tmp_path: Path, capsys: Out) -> None:
+    pol = tmp_path / "new" / "policy.toml"  # pin creates it
+    assert main(["pin", str(root), "--policy", str(pol)]) == 0
+    assert capsys.readouterr().out == f"pinned {root / 'gauntlet.toml'} in {pol}\n"
+    assert main(["run", str(root), "--policy", str(pol)]) == 0
+    (root / "gauntlet.toml").write_text("[crap]\nmax = 8\n")
+    assert main(["run", str(root), "--policy", str(pol)]) == 2
+    assert "changed since it was pinned" in capsys.readouterr().err
+    (root / "gauntlet.toml").unlink()
+    assert main(["run", str(root), "--policy", str(pol)]) == 2
+    assert "gauntlet.toml is missing" in capsys.readouterr().err
 
 
-def test_stamped_artifacts_pass_and_stale_ones_do_not(tmp_path: Path, capsys: Out) -> None:
-    py_project(tmp_path, covered=True)
-    git(tmp_path, "init", "-q", "-b", "main")
-    git(tmp_path, "add", "-A")
-    git(tmp_path, "commit", "-q", "-m", "x", "--no-gpg-sign")
-    assert main(["stamp", str(tmp_path)]) == 0
-    assert "stamped coverage.json" in capsys.readouterr().out
-    assert main(["clean", str(tmp_path)]) == 0
-    (tmp_path / "mod.py").write_text("def g():\n    return 1\n")
-    assert main(["clean", str(tmp_path)]) == 2
-    assert "stale" in capsys.readouterr().err
+def test_pin_uses_the_default_policy_and_refuses_a_bad_or_missing_config(root: Path, capsys: Out) -> None:
+    assert main(["pin", str(root)]) == 0
+    assert str(root / "gauntlet.toml") in cli.policy.default_path().read_text()
+    (root / "gauntlet.toml").write_text("bogus = 1\n")
+    assert main(["pin", str(root)]) == 2
+    (root / "gauntlet.toml").unlink()
+    assert main(["pin", str(root)]) == 2
+    assert "gauntlet.toml" in capsys.readouterr().err
 
 
-def test_stamp_needs_artifacts(tmp_path: Path, capsys: Out) -> None:
-    project(tmp_path, 'language = "python"\n')
-    git(tmp_path, "init", "-q", "-b", "main")
-    assert main(["stamp", str(tmp_path)]) == 2
-    assert "no artifacts to stamp" in capsys.readouterr().err
-
-
-def test_gate_table_is_complete() -> None:
-    assert set(cli.GATES) == {"arch", "clean", "harden", "exclusions", "check"}
-
-
-# ---- every gate checks exactly its own artifacts
-@pytest.mark.parametrize(
-    ("gate", "stamped", "uncovered"),
-    [("clean", ["mutmut-results.txt"], "coverage.json"), ("harden", ["coverage.json"], "mutmut-results.txt")],
-)
-def test_gates_refuse_artifacts_the_manifest_does_not_cover(
-    tmp_path: Path, capsys: Out, gate: str, stamped: list[str], uncovered: str
-) -> None:
-    from gauntlet.provenance import stamp
-
-    root = committed_py_project(tmp_path)
-    (root / "coverage.json").write_text('{"files": {}}')
-    (root / "mutmut-results.txt").write_text(MUTMUT)
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "y", "--no-gpg-sign")
-    stamp(root, root, stamped)
-    assert main([gate, str(root)]) == 2
-    assert f"{uncovered} is not covered by the manifest" in capsys.readouterr().err
-
-
-def test_summaries_are_exact_and_follow_the_findings(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    assert cli_run("clean", py_project(tmp_path)) == 1
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[-1] == "clean: 1 function(s) checked, 1 over CRAP 8"
-    assert lines[0].startswith("mod.py:1: g CRAP 60.7 > 8 (complexity 8, coverage 6%)")
-    assert len(lines) == 2
-
-
-def test_passing_summaries(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path, covered=True)
-    assert cli_run("clean", tmp_path) == 0
-    assert capsys.readouterr().out == "clean: 1 function(s) checked, 0 over CRAP 8\n"
-
-
-def test_json_has_every_field(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    out = tmp_path / "result.json"
-    assert cli_run("clean", py_project(tmp_path), "--json", out) == 1
-    assert out.read_text().startswith('[\n  {\n    "gate": "clean",\n')
-    assert out.read_text().endswith("]\n")
-    (result,) = json.loads(out.read_text())
-    assert result == {
-        "gate": "clean",
-        "ok": False,
-        "summary": "clean: 1 function(s) checked, 1 over CRAP 8",
-        "findings": ["mod.py:1: g CRAP 60.7 > 8 (complexity 8, coverage 6%)"],
-        "stats": {"functions": 1, "over": 1},
-    }
-
-
-def test_stamp_lists_what_it_stamped(tmp_path: Path, capsys: Out) -> None:
-    root = committed_py_project(tmp_path)
-    (root / "coverage.json").write_text('{"files": {}}')
-    (root / "mutmut-results.txt").write_text(MUTMUT)
-    assert main(["stamp", str(root)]) == 0
-    assert capsys.readouterr().out == "stamped coverage.json, mutmut-results.txt\n"
-
-
-def test_check_fails_when_any_gate_fails(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path, covered=True)
-    (tmp_path / "mod.py").write_text(BRANCHY + "x = 1  # pragma: no mutate\n")
-    assert cli_run("clean", tmp_path) == 0
-    assert cli_run("exclusions", tmp_path) == 1
-    assert cli_run("check", tmp_path) == 1
-
-
-def test_errors_are_prefixed_and_exact(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "python"\n')
-    assert cli_run("arch", tmp_path) == 2
-    assert capsys.readouterr().err == "gauntlet: no layers configured: add [layers] order to gauntlet.toml\n"
-
-
-def test_harden_stats_are_reported(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "python"\n')
-    (tmp_path / "mutmut-results.txt").write_text("a: killed\n" * 19 + "b: survived\n")
-    out = tmp_path / "r.json"
-    assert cli_run("harden", tmp_path, "--json", out) == 0
-    assert json.loads(out.read_text())[0]["stats"] == {"score": 95.0, "caught": 19, "total": 20}
-
-
-def test_source_defaults_to_root_and_can_differ(tmp_path: Path, capsys: Out) -> None:
-    src, pilot = tmp_path / "src", tmp_path / "pilot"
-    src.mkdir()
-    pilot.mkdir()
-    (src / "a.py").write_text("x = 1\n")
-    git(src, "init", "-q", "-b", "main")
-    git(src, "add", "-A")
-    git(src, "commit", "-q", "-m", "x", "--no-gpg-sign")
-    py_project(pilot)
-    assert main(["stamp", str(pilot), "--source", str(src)]) == 0
-    capsys.readouterr()
-    assert main(["clean", str(pilot), "--source", str(src)]) == 1  # verified, then found g
-    (src / "a.py").write_text("x = 2\n")
-    assert main(["clean", str(pilot), "--source", str(src)]) == 2
-    assert "stale" in capsys.readouterr().err
-
-
-def test_report_is_written_for_any_gate(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path, covered=True)
-    report = tmp_path / "EVIDENCE.md"
-    assert cli_run("clean", tmp_path, "--report", report) == 0
-    text = report.read_text()
-    assert text.startswith("# Evidence report")
-    assert "| clean | PASS |" in text
-    assert "Source fingerprint: `unavailable" in text
-    assert "gauntlet clean" in text
-
-
-def test_report_carries_the_real_fingerprint_in_a_repository(tmp_path: Path) -> None:
-    from gauntlet.provenance import fingerprint
-
-    root = committed_py_project(tmp_path)
-    (root / "coverage.json").write_text(
-        json.dumps({"files": {"mod.py": {"executed_lines": list(range(1, 17)), "missing_lines": []}}})
-    )
-    assert main(["stamp", str(root)]) == 0
-    assert main(["clean", str(root), "--report", str(root / "E.md")]) == 0
-    assert fingerprint(root, ("E.md", "gauntlet-manifest.json")) in (root / "E.md").read_text()
-
-
-def test_evidence_report_from_a_gate_has_the_real_hash_and_time(tmp_path: Path, cli_run: Callable[..., int]) -> None:
-    import hashlib
-
-    py_project(tmp_path, covered=True)
-    report = tmp_path / "E.md"
-    assert cli_run("clean", tmp_path, "--report", report) == 0
-    text = report.read_text()
-    assert hashlib.sha256((tmp_path / "gauntlet.toml").read_bytes()).hexdigest() in text
-    assert re.search(r"Generated \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00 by", text)
-
-
-def test_a_policy_can_require_arch_so_deleting_the_layers_fails_the_check(
-    tmp_path: Path, capsys: Out, write_policy: Callable[[str], Path]
-) -> None:
-    py_project(tmp_path, covered=True)
-    policy = write_policy("allow_unstamped = true\nrequire_arch = true\n")
-    assert main(["check", str(tmp_path), "--policy", str(policy)]) == 1
-    assert "arch: skipped (no layers configured)" in capsys.readouterr().out
-
-
-def test_version_flag(capsys: Out) -> None:
-    from importlib.metadata import version
-
-    with pytest.raises(SystemExit) as e:
-        main(["--version"])
-    assert e.value.code == 0
-    assert capsys.readouterr().out == f"gauntlet {version('gauntlet')}\n"
-
-
+# ---- where project code runs
 def test_the_policy_picks_the_sandbox(tmp_path: Path) -> None:
     box = cli.gate_sandbox(tmp_path, Policy())
     assert isinstance(box, LocalSandbox) and box.project_dir == str(tmp_path)
     isolated = cli.gate_sandbox(tmp_path, Policy(sandbox="openshell"))
     assert isinstance(isolated, OpenShellSandbox) and isolated.image == IMAGE
+
+
+def test_a_local_run_says_once_that_project_code_runs_here(root: Path, capsys: Out) -> None:
+    assert main(["run", str(root)]) == 0
+    err = capsys.readouterr().err
+    assert err.count("project code runs on this machine") == 1
+    assert 'sandbox = "openshell"' in err and "--sandbox openshell" in err
+
+
+def test_the_flag_beats_the_policy_and_silences_the_notice(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: Out
+) -> None:
+    seen: list[str] = []
+
+    def factory(project: Path, policy: Policy) -> RunSandbox:
+        seen.append(policy.sandbox)
+        return RunSandbox(project)
+
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", factory)
+    assert main(["run", str(root), "--sandbox", "openshell"]) == 0
+    assert seen == ["openshell"]
+    assert "project code runs" not in capsys.readouterr().err
+
+
+def test_a_sandbox_that_cannot_start_is_a_clean_error(root: Path, monkeypatch: pytest.MonkeyPatch, capsys: Out) -> None:
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", broken_sandbox)
+    assert main(["run", str(root)]) == 2
+    assert capsys.readouterr().err.endswith("gauntlet: cannot start an OpenShell sandbox: boom\n")
+
+
+# ---- only what changed
+def test_changed_and_only_add_up_to_the_scope(root: Path, monkeypatch: pytest.MonkeyPatch, capsys: Out) -> None:
+    seen: list[list[str]] = []
+
+    def spy(argv: Sequence[str], done: ExecResult) -> ExecResult:
+        seen.append(list(argv))
+        return done
+
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", answering(spy))
+    (root / "mod.py").write_text(BRANCHY + "\n\ndef h():\n    return 1\n")
+    assert main(["run", str(root), "--changed"]) == 1  # no caught mutant is placed in the new function
+    assert any(argv[-4:] == [".", "1", "mod.py", "run"] for argv in seen)
+    assert "crap: 1 function(s) checked, 0 over CRAP 8" in capsys.readouterr().out  # h alone, not g
+    evidence = root / ".gauntlet" / "EVIDENCE.md"
+    assert "- Scope: mod.py:17-20\n" in evidence.read_text()
+    assert f"gauntlet run {root} --changed HEAD\n" in evidence.read_text()
+
+    main(["run", str(root), "--only", "mod.py:1-1", "--only", "x.py", "--changed", "HEAD"])
+    assert "crap: 2 function(s) checked" in capsys.readouterr().out
+    assert "- Scope: mod.py:1-1, x.py, mod.py:17-20\n" in evidence.read_text()
+    assert f"gauntlet run {root} --only mod.py:1-1 --only x.py --changed HEAD\n" in evidence.read_text()
+
+
+def test_changed_needs_a_commit_and_a_change(root: Path, capsys: Out) -> None:
+    assert main(["run", str(root), "--changed", "nope"]) == 2
+    assert "--changed: 'nope' is not a commit" in capsys.readouterr().err
+    assert main(["run", str(root), "--changed"]) == 2
+    assert capsys.readouterr().err == "gauntlet: nothing to check: no source file differs from HEAD\n"

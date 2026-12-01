@@ -3,7 +3,6 @@
 crap_ceiling = 8            # a function's CRAP score (complexity^2 x (1-coverage)^3 + complexity) may not exceed this
 mutation_floor = 90         # minimum mutation score, percent
 max_exclusions = 0          # budget of single-line `# pragma: no mutate` comments (block and start/end: never)
-allow_unstamped = false     # accept artifacts that were not produced from the current source
 require_pin = false         # refuse a gauntlet.toml you have not pinned with `gauntlet pin`
 require_arch = false        # a gauntlet.toml without [layers] fails `check` and `run` instead of skipping the arch gate
 

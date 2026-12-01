@@ -16,7 +16,7 @@ def cfg(**kw: object) -> Config:
 def test_defaults_when_no_policy_file() -> None:
     p = policy.load(None)
     assert (p.crap_ceiling, p.mutation_floor, p.max_exclusions) == (8, 90, 0)
-    assert not (p.allow_unstamped or p.require_pin)
+    assert not (p.require_arch or p.require_pin)
 
 
 def test_default_path_follows_xdg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -27,8 +27,8 @@ def test_default_path_follows_xdg(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 
 
 def test_load_reads_values(write_policy: Callable[[str], Path]) -> None:
-    p = policy.load(write_policy("crap_ceiling = 6\nmutation_floor = 95\nallow_unstamped = true\n"))
-    assert (p.crap_ceiling, p.mutation_floor, p.allow_unstamped) == (6, 95, True)
+    p = policy.load(write_policy("crap_ceiling = 6\nmutation_floor = 95\nrequire_arch = true\n"))
+    assert (p.crap_ceiling, p.mutation_floor, p.require_arch) == (6, 95, True)
 
 
 def test_unknown_keys_are_errors(write_policy: Callable[[str], Path]) -> None:
@@ -39,8 +39,8 @@ def test_unknown_keys_are_errors(write_policy: Callable[[str], Path]) -> None:
 def test_wrong_types_are_errors(write_policy: Callable[[str], Path]) -> None:
     with pytest.raises(ValueError, match="crap_ceiling must be an integer"):
         policy.load(write_policy('crap_ceiling = "six"\n'))
-    with pytest.raises(ValueError, match="allow_unstamped must be true or false"):
-        policy.load(write_policy('allow_unstamped = "yes"\n'))
+    with pytest.raises(ValueError, match="require_arch must be true or false"):
+        policy.load(write_policy('require_arch = "yes"\n'))
 
 
 def test_repo_may_tighten_but_not_weaken() -> None:
@@ -120,7 +120,6 @@ def test_malformed_pins_are_errors(write_policy: Callable[[str], Path]) -> None:
         ("crap_ceiling = 3", "crap_ceiling", 3),
         ("mutation_floor = 99", "mutation_floor", 99),
         ("max_exclusions = 0", "max_exclusions", 0),
-        ("allow_unstamped = true", "allow_unstamped", True),
         ("require_pin = true", "require_pin", True),
     ],
 )
@@ -131,7 +130,6 @@ def test_each_key_sets_only_itself(write_policy: Callable[[str], Path], line: st
         "crap_ceiling",
         "mutation_floor",
         "max_exclusions",
-        "allow_unstamped",
         "require_pin",
     ):
         expected = value if name == field else getattr(default, name)
@@ -166,7 +164,7 @@ def test_pin_overwrites_the_previous_pin(tmp_path: Path) -> None:
     [
         "bogus = 1\n",
         "crap_ceiling = -1\n",
-        "allow_unstamped = 1\n",
+        "require_arch = 1\n",
         "sandbox = 1\n",
         '[pins]\nx = "md5:1"\n',
     ],
@@ -178,7 +176,7 @@ def test_every_policy_error_names_the_file(write_policy: Callable[[str], Path], 
 
 
 def test_each_boolean_defaults_to_false_and_each_can_be_set(write_policy: Callable[[str], Path]) -> None:
-    for key in ("allow_unstamped", "require_pin"):
+    for key in ("require_arch", "require_pin"):
         assert getattr(policy.load(write_policy("max_exclusions = 1\n")), key) is False
         assert getattr(policy.load(write_policy(f"{key} = true\n")), key) is True
 
@@ -231,3 +229,9 @@ def test_a_missing_config_is_refused_only_when_it_was_pinned_or_a_pin_is_require
         with pytest.raises(ValueError, match=r"gauntlet\.toml is missing, and the policy requires"):
             policy.check_pin(strict, config)
     policy.check_pin(policy.Policy(), config)
+
+
+@pytest.mark.parametrize("key", ["allow_unstamped", "allow_config_excludes"])
+def test_the_switches_that_weakened_the_gates_are_gone(write_policy: Callable[[str], Path], key: str) -> None:
+    with pytest.raises(ValueError, match=rf"unknown key\(s\) {key}"):
+        policy.load(write_policy(f"{key} = false\n"))

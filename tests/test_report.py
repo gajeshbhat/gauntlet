@@ -54,3 +54,10 @@ def test_limits_and_reproduction_are_always_stated() -> None:
 def test_pipes_in_summaries_cannot_break_the_table() -> None:
     odd = GateResult("clean", True, "a | b", ())
     assert "| clean | PASS | a \\| b |" in make([odd])
+
+
+def test_a_skipped_check_is_never_shown_as_a_pass() -> None:
+    skipped = GateResult("arch", True, "arch: skipped", skipped=True)
+    assert "| arch | SKIPPED | arch: skipped |" in make([skipped])
+    refused = GateResult("arch", False, "arch: skipped", skipped=True)
+    assert "| arch | FAIL | arch: skipped |" in make([refused])

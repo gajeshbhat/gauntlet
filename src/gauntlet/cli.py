@@ -2,60 +2,37 @@ import argparse
 import hashlib
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
 
-from gauntlet import (
-    arch,
-    changed,
-    crap,
-    exclusions,
-    mutation,
-    policy,
-    provenance,
-    report,
-    runner,
-)
+from gauntlet import arch, changed, crap, exclusions, mutation, output, policy, report, runner
 from gauntlet.config import Config, load
 from gauntlet.errors import GauntletError
 from gauntlet.openshell import OpenShellSandbox
 from gauntlet.policy import SANDBOXES, Policy
+from gauntlet.provenance import fingerprint
 from gauntlet.results import GateResult
-from gauntlet.safefs import read_artifact
 from gauntlet.sandbox import LocalSandbox, Sandbox
 from gauntlet.scope import Scope, parse
-from gauntlet.steps import ARTIFACTS, COVERAGE, IMAGE, MUTATION
+from gauntlet.steps import COVERAGE, IMAGE, MUTATION
 
 
 @dataclass(frozen=True)
 class Run:
-    root: Path  # where gauntlet.toml and the target's sources live
-    art: Path  # where artifacts (coverage.json, gocyclo.txt, ...) are read from
-    source: Path  # the git checkout the artifacts must have been produced from
+    root: Path  # the git checkout, with gauntlet.toml if there is one
     cfg: Config  # effective config: the repo's values after the policy has been applied
     scope: Scope
     policy: Policy
 
 
-def _trusted(run: Run, names: list[str]) -> None:
-    """Refuse artifacts that were not produced from this exact source (unless the policy allows it)."""
-    if not run.policy.allow_unstamped:
-        provenance.verify(run.art, run.source, names)
-
-
-def _arch_result(run: Run) -> arch.ArchResult:
+def _arch(run: Run) -> GateResult:
     cfg = run.cfg
     if not cfg.layers:
-        raise GauntletError("no layers configured: add [layers] order to gauntlet.toml")
-    return arch.check_roots(run.root, cfg.roots or (cfg.src,), cfg.layers, cfg.forbid)
-
-
-def _arch(run: Run) -> GateResult:
-    result = _arch_result(run)
+        return GateResult("arch", not run.policy.require_arch, "arch: skipped (no layers configured)", skipped=True)
+    result = arch.check_roots(run.root, cfg.roots or (cfg.src,), cfg.layers, cfg.forbid)
     found = tuple(
         f"{v.path}:{v.line}: {v.source} imports {'forbidden' if v.forbidden else 'outer layer'} {v.target}"
         for v in result.violations
@@ -64,32 +41,29 @@ def _arch(run: Run) -> GateResult:
     return GateResult("arch", not found, summary, found, {"modules": result.modules, "violations": len(found)})
 
 
-def _clean(run: Run) -> GateResult:
-    _trusted(run, [COVERAGE])
-    lines = crap.read_coverage(read_artifact(run.art, COVERAGE, "gauntlet run"))
-    result = crap.check(run.root, lines, run.cfg.crap_max, run.scope)
+def _crap(run: Run, text: str) -> GateResult:
+    result = crap.check(run.root, crap.read_coverage(text), run.cfg.crap_max, run.scope)
     if result.evaluated == 0:
-        raise GauntletError("no functions were evaluated: empty coverage data, or --only matched nothing")
+        raise GauntletError("no functions were evaluated: the scope touches none")
     found = tuple(
         f"{path}:{f.line}: {f.name} CRAP {f.crap:.1f} > {run.cfg.crap_max} "
         f"(complexity {f.complexity}, coverage {f.coverage:.0%})"
         for path, f in result.offenders
     )
-    summary = f"clean: {result.evaluated} function(s) checked, {len(found)} over CRAP {run.cfg.crap_max}"
-    return GateResult("clean", not found, summary, found, {"functions": result.evaluated, "over": len(found)})
+    summary = f"crap: {result.evaluated} function(s) checked, {len(found)} over CRAP {run.cfg.crap_max}"
+    return GateResult("crap", not found, summary, found, {"functions": result.evaluated, "over": len(found)})
 
 
-def _harden(run: Run) -> GateResult:
-    cfg = run.cfg
-    _trusted(run, [MUTATION])
-    m = mutation.check(read_artifact(run.art, MUTATION, "gauntlet run"), run.source, run.scope)
-    ok = m.pct >= cfg.mutation_min
-    summary = f"mutation score {m.pct:.1f}% {'>=' if ok else '<'} {cfg.mutation_min}%"
-    return GateResult("harden", ok, summary, tuple(m.survivors), {"score": m.pct, "caught": m.caught, "total": m.total})
+def _mutation(run: Run, text: str) -> GateResult:
+    m = mutation.check(text, run.root, run.scope)
+    ok = m.pct >= run.cfg.mutation_min
+    summary = f"mutation score {m.pct:.1f}% {'>=' if ok else '<'} {run.cfg.mutation_min}%"
+    stats = {"score": m.pct, "caught": m.caught, "total": m.total}
+    return GateResult("mutation", ok, summary, tuple(m.survivors), stats)
 
 
 def _exclusions(run: Run) -> GateResult:
-    single, regions = exclusions.pragmas(run.source, run.scope)
+    single, regions = exclusions.pragmas(run.root, run.scope)
     ok = len(single) <= run.policy.max_exclusions and not regions
     summary = (
         f"exclusions: {len(single)} `no mutate` comment(s) (budget {run.policy.max_exclusions}), "
@@ -98,20 +72,13 @@ def _exclusions(run: Run) -> GateResult:
     return GateResult("exclusions", ok, summary, (*single, *regions), {"single": len(single), "regions": len(regions)})
 
 
-def _check(run: Run) -> list[GateResult]:
-    skipped = GateResult("arch", not run.policy.require_arch, "arch: skipped (no layers configured)")
-    return [_arch(run) if run.cfg.layers else skipped, _clean(run), _exclusions(run)]
-
-
-GATES: dict[str, Callable[[Run], list[GateResult]]] = {
-    "arch": lambda run: [_arch(run)],
-    "clean": lambda run: [_clean(run)],
-    "harden": lambda run: [_harden(run)],
-    "exclusions": lambda run: [_exclusions(run)],
-    "check": _check,
-}
-COMMANDS = ("stamp", "pin", "run")
-SandboxFactory = Callable[[Path, Policy], Sandbox]
+def _judge(run: Run, produced: Mapping[str, bytes]) -> list[GateResult]:
+    return [
+        _arch(run),
+        _crap(run, produced[COVERAGE].decode()),
+        _exclusions(run),
+        _mutation(run, produced[MUTATION].decode()),
+    ]
 
 
 def gate_sandbox(project: Path, pol: Policy) -> Sandbox:
@@ -119,96 +86,56 @@ def gate_sandbox(project: Path, pol: Policy) -> Sandbox:
     return OpenShellSandbox(project, IMAGE) if pol.sandbox == "openshell" else LocalSandbox(project)
 
 
-MAKE_SANDBOX: SandboxFactory = gate_sandbox
-
-
-OPTIONS: tuple[tuple[str, dict[str, Any]], ...] = (
-    ("--only", {"action": "append", "metavar": "PATH[:LO-HI]", "help": "limit to a file, directory/ or line range"}),
-    (
-        "--changed",
-        {
-            "nargs": "?",
-            "const": "HEAD",
-            "metavar": "REF",
-            "help": "limit to the lines that differ from REF (default HEAD: your uncommitted work)",
-        },
-    ),
-    ("--artifacts", {"type": Path, "metavar": "DIR", "help": "where artifacts are read from (default: ROOT)"}),
-    ("--source", {"type": Path, "metavar": "DIR", "help": "git checkout the artifacts come from (default: ROOT)"}),
-    ("--policy", {"type": Path, "metavar": "FILE", "help": "policy file (default: ~/.config/gauntlet/policy.toml)"}),
-    ("--json", {"type": Path, "metavar": "FILE", "help": "also write the gate results as JSON"}),
-    ("--report", {"type": Path, "metavar": "FILE", "help": "also write an EVIDENCE.md report"}),
-    ("--out", {"type": Path, "metavar": "DIR", "help": "run: where artifacts are written (default: ROOT/.gauntlet)"}),
-    ("--sandbox", {"choices": SANDBOXES, "help": "run: where project code runs (default: the policy's, else local)"}),
-)
+MAKE_SANDBOX: Callable[[Path, Policy], Sandbox] = gate_sandbox
 
 
 def _parser() -> argparse.ArgumentParser:
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("root", nargs="?", type=Path, default=Path("."), help="the git checkout (default: here)")
+    shared.add_argument(
+        "--policy", type=Path, metavar="FILE", help="policy file (default: ~/.config/gauntlet/policy.toml)"
+    )
     parser = argparse.ArgumentParser(prog="gauntlet")
     parser.add_argument("--version", action="version", version=f"gauntlet {version('gauntlet')}")
-    parser.add_argument("gate", choices=[*GATES, *COMMANDS])
-    parser.add_argument("root", nargs="?", type=Path, default=Path("."))
-    for flag, kwargs in OPTIONS:
-        parser.add_argument(flag, **kwargs)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("pin", parents=[shared], help="record the reviewed gauntlet.toml in the policy")
+    run = commands.add_parser("run", parents=[shared], help="run the tests and mutation testing, and judge the results")
+    run.add_argument(
+        "--only", action="append", default=[], metavar="PATH[:LO-HI]", help="limit to a file, directory/ or line range"
+    )
+    run.add_argument(
+        "--changed",
+        nargs="?",
+        const="HEAD",
+        metavar="REF",
+        help="limit to the lines that differ from REF (default HEAD: your uncommitted work)",
+    )
+    run.add_argument("--sandbox", choices=SANDBOXES, help="where project code runs (default: the policy's, else local)")
     return parser
 
 
-def _emit(results: list[GateResult]) -> int:
-    for r in results:
-        for line in r.findings:
-            print(line)
-        print(r.summary)
-    return 0 if all(r.ok for r in results) else 1
+def _scope(args: argparse.Namespace) -> Scope:
+    """`--only` and `--changed` add up: the code they name is all that the checks look at."""
+    picked = parse(args.only)
+    if args.changed is None:
+        return picked
+    found = changed.entries(args.root, args.changed)
+    if not found:
+        raise GauntletError(f"nothing to check: no source file differs from {args.changed}")
+    return Scope((*picked.entries, *found))
 
 
-def _fingerprint(run: Run) -> str:
-    try:
-        return provenance.fingerprint(run.source, provenance.excluded(run.art, run.source, ()))
-    except ValueError:
-        return "unavailable (not a git repository)"
+def _build(args: argparse.Namespace) -> Run:
+    pol = policy.load(args.policy)
+    path = args.root / "gauntlet.toml"
+    policy.check_pin(pol, path)
+    cfg = policy.apply(load(path), pol)
+    return Run(args.root, cfg, _scope(args), replace(pol, sandbox=args.sandbox or pol.sandbox))
 
 
-def _config_hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else "none (no gauntlet.toml: defaults)"
-
-
-def _evidence(run: Run, results: list[GateResult], command: str) -> str:
-    return report.render(
-        results,
-        scope=str(run.scope),
-        fingerprint=_fingerprint(run),
-        config_sha256=_config_hash(run.root / "gauntlet.toml"),
-        policy=run.policy,
-        created=datetime.now(UTC).isoformat(timespec="seconds"),
-        command=command,
-    )
-
-
-def _command(args: argparse.Namespace) -> str:
-    picked: list[str] = args.only or []
-    only = [f"--only {item}" for item in picked]
-    since = [f"--changed {args.changed}"] if args.changed else []
-    return " ".join([f"gauntlet {args.gate} {args.root}", *only, *since])
-
-
-def _write_outputs(run: Run, args: argparse.Namespace, results: list[GateResult]) -> None:
-    if args.json:
-        args.json.write_text(json.dumps([asdict(r) for r in results], indent=2) + "\n")
-    if args.report:
-        args.report.write_text(_evidence(run, results, _command(args)))
-
-
-def _stamp(run: Run) -> int:
-    names = [n for n in ARTIFACTS if (run.art / n).is_file()]
-    if not names:
-        raise FileNotFoundError(f"no artifacts to stamp in {run.art}: expected some of {', '.join(ARTIFACTS)}")
-    provenance.stamp(run.art, run.source, names)
-    print(f"stamped {', '.join(names)}")
-    return 0
-
-
-def _notice(pol: Policy) -> None:
-    if pol.sandbox == "local":
+def _announce(run: Run) -> None:
+    print(f"gauntlet: mutating the code under {run.cfg.src!r}", file=sys.stderr)
+    if run.policy.sandbox == "local":
         print(
             'note: project code runs on this machine; for isolation set sandbox = "openshell" in the policy '
             "or pass --sandbox openshell",
@@ -216,61 +143,59 @@ def _notice(pol: Policy) -> None:
         )
 
 
-def _run_pipeline(run: Run) -> list[GateResult]:
-    _notice(run.policy)
-    names = runner.produce(run.source, run.cfg, run.art, lambda project: MAKE_SANDBOX(project, run.policy), run.scope)
-    print(f"produced {', '.join(names)}")
-    return [*_check(run), _harden(run)]
+def _config_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else "none (no gauntlet.toml: defaults)"
 
 
-def _pin(args: argparse.Namespace, pol: Policy) -> int:
+def _evidence(run: Run, args: argparse.Namespace, results: list[GateResult], source: str) -> str:
+    only = [f"--only {item}" for item in args.only]
+    since = [f"--changed {args.changed}"] if args.changed else []
+    return report.render(
+        results,
+        scope=str(run.scope),
+        fingerprint=source,
+        config_sha256=_config_hash(run.root / "gauntlet.toml"),
+        policy=run.policy,
+        created=datetime.now(UTC).isoformat(timespec="seconds"),
+        command=" ".join([f"gauntlet run {args.root}", *only, *since]),
+    )
+
+
+def _print(results: list[GateResult]) -> None:
+    for r in results:
+        for line in r.findings:
+            print(line)
+        print(r.summary)
+
+
+def _run(args: argparse.Namespace) -> int:
+    output.clear(args.root)  # a run that stops early must not leave an older run's report to be mistaken for its own
+    before = fingerprint(args.root)
+    run = _build(args)
+    _announce(run)
+    produced = runner.produce(run.root, run.cfg, lambda project: MAKE_SANDBOX(project, run.policy), run.scope)
+    results = _judge(run, produced)
+    evidence = _evidence(run, args, results, before)
+    if fingerprint(args.root) != before:  # after everything that read the source, the checks included
+        raise GauntletError("source changed while the gauntlet ran; rerun it")
+    _print(results)
+    as_json = json.dumps([asdict(r) for r in results], indent=2) + "\n"
+    folder = output.write(args.root, {**produced, output.EVIDENCE: evidence.encode(), output.RESULTS: as_json.encode()})
+    print(f"evidence: {folder / output.EVIDENCE}")
+    return 0 if all(r.ok for r in results) else 1
+
+
+def _pin(args: argparse.Namespace) -> int:
     target = args.policy or policy.default_path()
-    policy.pin(pol, args.root / "gauntlet.toml", target)
-    print(f"pinned {args.root / 'gauntlet.toml'} in {target}")
+    path = args.root / "gauntlet.toml"
+    load(path)
+    policy.pin(policy.load(args.policy, missing_ok=True), path, target)
+    print(f"pinned {path} in {target}")
     return 0
 
 
-def _flagged(pol: Policy, sandbox: str | None) -> Policy:
-    """The flag beats the policy's sandbox for this run only (it is never written back by `pin`)."""
-    return replace(pol, sandbox=sandbox or pol.sandbox)
-
-
-def _scope(args: argparse.Namespace, source: Path) -> Scope:
-    """`--only` and `--changed` add up: the code they name is all that the gates look at."""
-    picked = parse(args.only or [])
-    if args.changed is None:
-        return picked
-    found = changed.entries(source, args.changed)
-    if not found:
-        raise GauntletError(f"nothing to check: no source file differs from {args.changed}")
-    return Scope((*picked.entries, *found))
-
-
-def _build_run(args: argparse.Namespace, pol: Policy) -> Run:
-    config_path = args.root / "gauntlet.toml"
-    raw = load(config_path)
-    policy.check_pin(pol, config_path)
-    last_run = args.root / ".gauntlet"
-    # `stamp` binds the artifacts you just produced, so it must never default to an old run's results.
-    use_last = args.gate == "run" or (args.gate != "stamp" and (last_run / provenance.MANIFEST).is_file())
-    art = args.artifacts or args.out or (last_run if use_last else args.root)
-    source = args.source or args.root
-    pol = _flagged(pol, args.sandbox)
-    return Run(args.root, art, source, policy.apply(raw, pol), _scope(args, source), pol)
-
-
 def _dispatch(args: argparse.Namespace) -> int:
-    pol = policy.load(args.policy, missing_ok=args.gate == "pin")
-    if args.gate == "pin":
-        load(args.root / "gauntlet.toml")
-        return _pin(args, pol)
-    run = _build_run(args, pol)
-    if args.gate == "stamp":
-        return _stamp(run)
-    results = _run_pipeline(run) if args.gate == "run" else GATES[args.gate](run)
-    code = _emit(results)
-    _write_outputs(run, args, results)
-    return code
+    return _run(args) if args.command == "run" else _pin(args)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -279,8 +204,8 @@ def main(argv: list[str] | None = None) -> int:
         return _dispatch(args)
     except (OSError, GauntletError) as e:
         print(f"gauntlet: {e}", file=sys.stderr)
-    except KeyError as e:  # an artifact without a field its reader needs
+    except KeyError as e:  # a report without a field its reader needs
         print(f"gauntlet: malformed input, missing {e}", file=sys.stderr)
-    except (ValueError, TypeError) as e:  # an artifact the reader cannot parse (json.JSONDecodeError is a ValueError)
+    except (ValueError, TypeError) as e:  # a report the reader cannot parse (json.JSONDecodeError is a ValueError)
         print(f"gauntlet: malformed input: {e}", file=sys.stderr)
     return 2

@@ -1,1 +1,2 @@
-allow_unstamped = false
+# The policy CI judges gauntlet itself by: the defaults, never a user's own file.
+require_arch = true

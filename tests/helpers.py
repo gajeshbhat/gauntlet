@@ -24,17 +24,6 @@ def project(root: Path, toml: str) -> Path:
     return root
 
 
-def py_project(root: Path, toml: str = 'language = "python"\n', covered: bool = False) -> Path:
-    git(root, "init", "-q")
-    project(root, toml)
-    (root / "mod.py").write_text(BRANCHY)
-    missing = [] if covered else list(range(2, 17))
-    executed = list(range(1, 17)) if covered else [1]
-    cov = {"files": {"mod.py": {"executed_lines": executed, "missing_lines": missing}}}
-    (root / "coverage.json").write_text(json.dumps(cov))
-    return root
-
-
 def tree(root: Path, files: Mapping[str, str]) -> None:
     subprocess.run(["git", "init", "-q", str(root)], check=True)  # the gates list sources through it
     for rel, text in files.items():

@@ -1,6 +1,5 @@
 """Pins the exact output of things whose precise wording and shape other tools depend on."""
 
-import json
 import re
 from importlib.metadata import version
 from pathlib import Path
@@ -9,7 +8,6 @@ import pytest
 from helpers import git, tree
 
 from gauntlet import runner
-from gauntlet.cli import main
 from gauntlet.config import Config
 from gauntlet.policy import Policy
 from gauntlet.report import render
@@ -90,55 +88,6 @@ def committed(root: Path, files: dict[str, str]) -> Path:
     ):
         git(root, *args)
     return root
-
-
-def run_json(tmp_path: Path, lax: Path, *argv: str) -> list[dict[str, object]]:
-    out = tmp_path / "out.json"
-    code = main([*argv, "--policy", str(lax), "--json", str(out)])
-    assert code in (0, 1)
-    return json.loads(out.read_text())
-
-
-def test_arch_result_shape(tmp_path: Path, lax: Path) -> None:
-    root = committed(tmp_path / "r", {})
-    (root / "gauntlet.toml").write_text('language = "python"\n[layers]\norder = ["web", "domain"]\n')
-    (root / "web").mkdir()
-    (root / "domain").mkdir()
-    (root / "web" / "v.py").write_text("")
-    (root / "domain" / "m.py").write_text("from web import v\n")
-    assert run_json(tmp_path, lax, "arch", str(root)) == [
-        {
-            "gate": "arch",
-            "ok": False,
-            "summary": "arch: 2 module(s) checked, 1 violation(s)",
-            "findings": ["domain/m.py:1: domain imports outer layer web"],
-            "stats": {"modules": 2, "violations": 1},
-        }
-    ]
-
-
-def test_exclusions_result_shape(tmp_path: Path, lax: Path) -> None:
-    tree(tmp_path, {"a.py": "x = 1  # pragma: no mutate\n# pragma: no mutate block\n"})
-    assert run_json(tmp_path, lax, "exclusions", str(tmp_path)) == [
-        {
-            "gate": "exclusions",
-            "ok": False,
-            "summary": "exclusions: 1 `no mutate` comment(s) (budget 0), 1 block or start/end (never allowed)",
-            "findings": ["a.py:1: x = 1  # pragma: no mutate", "a.py:2: # pragma: no mutate block"],
-            "stats": {"single": 1, "regions": 1},
-        }
-    ]
-
-
-def test_arch_with_layers_matching_nothing_message(
-    tmp_path: Path, lax: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (tmp_path / "gauntlet.toml").write_text('language = "python"\n[layers]\norder = ["web"]\n')
-    assert main(["arch", str(tmp_path), "--policy", str(lax)]) == 2
-    assert (
-        capsys.readouterr().err
-        == "gauntlet: no module under . belongs to any configured layer; check [layers] and roots\n"
-    )
 
 
 # ---- snapshots

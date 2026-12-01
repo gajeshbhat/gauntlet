@@ -9,6 +9,7 @@ class GateResult:
     summary: str
     findings: tuple[str, ...] = ()
     stats: dict[str, Any] = field(default_factory=lambda: dict[str, Any]())
+    skipped: bool = False  # nothing was checked; `ok` says whether the policy accepts that
 
 
 class Mutation(NamedTuple):

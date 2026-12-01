@@ -7,6 +7,7 @@ path, so a project file called `re.py` or `json.py` cannot stand in for the stan
 from dataclasses import dataclass
 
 IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm"  # for an OpenShell sandbox
+DESELECTED = "deselected "  # how RUN_MUTMUT reports, on stderr, the tests it left out
 COVERAGE = "coverage.json"
 MUTATION = "mutmut-results.txt"
 ARTIFACTS = (COVERAGE, MUTATION)  # every file the checks read

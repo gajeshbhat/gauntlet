@@ -1,8 +1,8 @@
-"""Produce gate artifacts by running fixed, pinned commands in a sandbox on a private snapshot of the repo.
+"""Produce the reports the checks judge: fixed, pinned commands run in a sandbox on a private snapshot of the repo.
 
 Nothing the repository contains chooses what runs: commands, tool versions and output names are defined here.
 Target code (its tests, mutation runs) executes in the sandbox (this machine unless the policy says otherwise), on the
-snapshot; its outputs are read from the snapshot and stamped.
+snapshot; its outputs are read from the snapshot.
 """
 
 import posixpath
@@ -14,12 +14,12 @@ from pathlib import Path
 
 from gauntlet.config import Config
 from gauntlet.errors import GauntletError
-from gauntlet.provenance import excluded, fingerprint, is_test, source_files, stamp
+from gauntlet.provenance import is_test, source_files
 from gauntlet.safefs import MAX_ARTIFACT_BYTES
 from gauntlet.sandbox import ExecResult, Sandbox
 from gauntlet.scope import EVERYTHING, Scope
 from gauntlet.snapshot import snapshot
-from gauntlet.steps import ARTIFACTS, COVERAGE_RC, MUTATION, OWNED_COVERAGE, Step
+from gauntlet.steps import ARTIFACTS, COVERAGE_RC, DESELECTED, MUTATION, OWNED_COVERAGE, Step
 from gauntlet.steps import steps as fixed_steps
 
 OUT_DIR = ".gauntlet-out"
@@ -86,6 +86,9 @@ def _run_steps(box: Sandbox, plan: list[Step], stale: tuple[str, ...] = ()) -> d
         done = box.exec(step.argv, dict(step.env), step.timeout)
         if done.code != 0 and step.must_pass:
             raise GauntletError(f"step {step.name!r} failed (exit {done.code}): {output_tail(done)}")
+        for line in done.stderr.splitlines():
+            if line.startswith(DESELECTED):
+                print(f"gauntlet: {step.name} ran without tests that fail under mutmut: {line}", file=sys.stderr)
         if step.capture and done.stdout:
             captured[step.capture] = done.stdout.encode()
             _check_size(step.capture, captured[step.capture])
@@ -126,12 +129,10 @@ def _collect(snap: Path, plan: list[Step], captured: dict[str, bytes]) -> dict[s
 
 
 def produce(
-    source: Path, cfg: Config, out: Path, make_sandbox: Callable[[Path], Sandbox], scope: Scope = EVERYTHING
-) -> list[str]:
-    """Run the pipeline in a sandbox; leave stamped artifacts in `out`. Returns the artifact names."""
+    source: Path, cfg: Config, make_sandbox: Callable[[Path], Sandbox], scope: Scope = EVERYTHING
+) -> dict[str, bytes]:
+    """Run the pipeline in a sandbox and return the reports it produced, by name."""
     files = to_mutate(source, cfg, scope)
-    skip = excluded(out, source, ())
-    before = fingerprint(source, skip)
     with tempfile.TemporaryDirectory(prefix="gauntlet-") as tmp:
         snap = Path(tmp) / "project"
         snapshot(source, snap)
@@ -145,11 +146,4 @@ def produce(
             box.fetch(OUT_DIR)
         finally:
             box.remove()
-        found = _collect(snap, plan, captured)
-    if fingerprint(source, skip) != before:
-        raise GauntletError("source changed while the gauntlet ran; rerun it")
-    out.mkdir(parents=True, exist_ok=True)
-    for name, data in found.items():
-        (out / name).write_bytes(data)
-    stamp(out, source, sorted(found))
-    return sorted(found)
+        return _collect(snap, plan, captured)

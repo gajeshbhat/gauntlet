@@ -4,8 +4,6 @@ from pathlib import Path
 import pytest
 from helpers import git
 
-from gauntlet.cli import main
-
 
 @pytest.fixture(autouse=True)
 def isolated_policy(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -28,15 +26,3 @@ def write_policy(tmp_path_factory: pytest.TempPathFactory) -> Callable[[str], Pa
         return path
 
     return write
-
-
-@pytest.fixture
-def lax(write_policy: Callable[[str], Path]) -> Path:
-    """A policy that accepts artifacts without provenance, for tests that are not about provenance."""
-    return write_policy("allow_unstamped = true\n")
-
-
-@pytest.fixture
-def cli_run(lax: Path) -> Callable[..., int]:
-    """`gauntlet <argv>` under the lax policy."""
-    return lambda *argv: main([*map(str, argv), "--policy", str(lax)])

@@ -15,7 +15,8 @@ LIMITS = (
 
 
 def _row(r: GateResult) -> str:
-    return f"| {r.gate} | {'PASS' if r.ok else 'FAIL'} | {r.summary.replace('|', chr(92) + '|')} |"
+    verdict = ("SKIPPED" if r.skipped else "PASS") if r.ok else "FAIL"
+    return f"| {r.gate} | {verdict} | {r.summary.replace('|', chr(92) + '|')} |"
 
 
 def render(

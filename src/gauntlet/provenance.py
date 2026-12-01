@@ -1,23 +1,18 @@
-"""Bind gate inputs to the exact source they were produced from, so a stale green artifact cannot pass.
+"""Which files are the project's source, and a fingerprint of them: a run whose source changed meanwhile is void.
 
-`stamp` records the source fingerprint and a hash of every artifact; `verify` refuses anything that changed since.
 Git is only asked for names (HEAD, tracked and untracked paths); file contents are hashed here, so no diff, textconv or
 clean/smudge filter ever runs, whatever the repository's config or .gitattributes say.
 """
 
 import hashlib
-import json
 import os
 import re
 import stat
 import subprocess
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from gauntlet.errors import GauntletError
 
-MANIFEST = "gauntlet-manifest.json"
 TESTS = re.compile(r"^(tests?/|conftest\.py$)")  # only the top-level test dir: a name inside src/ cannot opt out
 SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 GIT_ENV = {
@@ -56,10 +51,9 @@ def _entry(path: Path) -> bytes:
     return b"f" + executable + _digest(path).encode()
 
 
-def listed(source: Path, exclude: tuple[str, ...] = ()) -> list[str]:
-    """Sorted names of the tracked and untracked (non-ignored) files, minus the excluded paths."""
-    skip = [f":(exclude){p}" for p in exclude]
-    raw = git_output(source, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".", *skip)
+def listed(source: Path) -> list[str]:
+    """Sorted names of the tracked and untracked (non-ignored) files."""
+    raw = git_output(source, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
     return sorted({n.decode() for n in raw.split(b"\0") if n})
 
 
@@ -75,49 +69,10 @@ def source_files(source: Path) -> list[str]:
     return [n for n in listed(source) if n.endswith(".py") and (source / n).is_file()]
 
 
-def fingerprint(source: Path, exclude: tuple[str, ...] = ()) -> str:
-    """Hash of HEAD plus the state of every tracked and untracked (non-ignored) file, minus the excluded paths."""
+def fingerprint(source: Path) -> str:
+    """Hash of HEAD plus the state of every tracked and untracked (non-ignored) file."""
     h = hashlib.sha256()
     h.update(git_output(source, "rev-parse", "HEAD"))
-    for name in listed(source, exclude):
+    for name in listed(source):
         h.update(name.encode() + b"\0" + _entry(source / name) + b"\0")
     return h.hexdigest()
-
-
-def excluded(art: Path, source: Path, exclude: tuple[str, ...]) -> tuple[str, ...]:
-    """The artifacts directory (or, at the source root, just the manifest) never counts as source."""
-    base, folder = source.resolve(), art.resolve()
-    if not folder.is_relative_to(base):
-        return exclude
-    rel = folder.relative_to(base)
-    return (*exclude, str(rel if rel.parts else MANIFEST))
-
-
-def stamp(art: Path, source: Path, files: list[str], exclude: tuple[str, ...] = ()) -> dict[str, Any]:
-    missing = [f for f in files if not (art / f).is_file()]
-    if missing:
-        raise FileNotFoundError(f"cannot stamp, missing artifact(s): {', '.join(missing)} in {art}")
-    manifest: dict[str, Any] = {
-        "fingerprint": fingerprint(source, excluded(art, source, exclude)),
-        "files": {f: _digest(art / f) for f in files},
-        "created": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    (art / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
-    return manifest
-
-
-def verify(art: Path, source: Path, files: list[str], exclude: tuple[str, ...] = ()) -> dict[str, Any]:
-    path = art / MANIFEST
-    if not path.is_file():
-        raise GauntletError(
-            f"{art} is not stamped (no {MANIFEST}); run `gauntlet stamp` right after producing the artifacts"
-        )
-    manifest: dict[str, Any] = json.loads(path.read_text())
-    for name in files:
-        if name not in manifest["files"]:
-            raise GauntletError(f"{name} is not covered by the manifest")
-        if _digest(art / name) != manifest["files"][name]:
-            raise GauntletError(f"{name} changed since it was stamped")
-    if fingerprint(source, excluded(art, source, exclude)) != manifest["fingerprint"]:
-        raise GauntletError("artifacts are stale: the source changed since they were stamped")
-    return manifest

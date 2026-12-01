@@ -3,6 +3,7 @@
 order = [
   "gauntlet.cli",
   "gauntlet.runner",
+  "gauntlet.output",
   "gauntlet.openshell",
   "gauntlet.sandbox",
   "gauntlet.report",
