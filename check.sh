@@ -5,10 +5,8 @@ cd "$(dirname "$0")"
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
-uv run pytest -q
+uv run pytest -q --cov-report=json
 ./scripts/mutate.sh
 uv run gauntlet stamp . --artifacts .
-uv run gauntlet check . --artifacts . --only packages/gauntlet-core/src/ --only packages/gauntlet-python/src/ --policy policy.ci.toml
+uv run gauntlet check . --artifacts . --policy policy.ci.toml
 uv run gauntlet harden . --artifacts . --policy policy.ci.toml
-uv run --isolated --package gauntlet-core --group test pytest --no-cov packages/gauntlet-core/tests -q
-uv run --isolated --package gauntlet-python --group test pytest --no-cov packages/gauntlet-python/tests -q
