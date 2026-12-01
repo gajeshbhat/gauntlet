@@ -120,13 +120,13 @@ def test_a_name_may_not_point_outside_the_project(tmp_path: Path) -> None:
 def test_each_module_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "m.py").write_text("def f():\n    return 1\n")
     reads: list[Path] = []
-    real = Path.read_text
+    real = Path.read_bytes
 
-    def read(self: Path) -> str:
+    def read(self: Path) -> bytes:
         reads.append(self)
         return real(self)
 
-    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(Path, "read_bytes", read)
     names = ["m.x_f__mutmut_1", "m.x_f__mutmut_2", "gone.x_f__mutmut_1", "gone.x_f__mutmut_2"]
     assert list(locate(names, tmp_path)) == names[:2]
     assert reads == [tmp_path / "m.py"]

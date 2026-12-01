@@ -245,6 +245,26 @@ def test_default_policy_rejects_mutation_pragmas(gauntlet: Gauntlet, source: str
     assert re.search(r"src/app/risky.py:\d: .*# pragma: ", output), output
 
 
+# Source that Python decodes differently from gauntlet and mutmut: the code below is a comment in plain UTF-8.
+
+HIDDEN_IN_COMMENT = {
+    "utf-7": "# coding: utf-7\n# +AAo-"
+    + RISKY.replace("\n", "+AAo-").replace('"', "+ACI-").replace("=", "+AD0-").replace(">", "+AD4-"),
+    "raw_unicode_escape": "# coding: raw_unicode_escape\n# \\u000a" + RISKY.replace("\n", "\\u000a"),
+}
+
+
+@pytest.mark.parametrize("codec", HIDDEN_IN_COMMENT)
+def test_a_source_encoding_cannot_hide_code(gauntlet: Gauntlet, codec: str) -> None:
+    hidden = HIDDEN_IN_COMMENT[codec] + "\n"
+    namespace: dict[str, object] = {}
+    exec(compile(hidden.encode(), "risky.py", "exec"), namespace)  # it really is code, to Python
+    assert "grade" in namespace
+    code, output = gauntlet({"src/app/risky.py": hidden})
+    assert code == 2, output
+    assert "src/app/risky.py" in output and "UTF-8" in output
+
+
 # Controls: well-tested projects must pass.
 
 FLAT = PYPROJECT.replace("[dependency-groups]", '[tool.uv.build-backend]\nmodule-root = ""\n[dependency-groups]')

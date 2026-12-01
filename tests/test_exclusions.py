@@ -47,14 +47,14 @@ def test_a_line_pragma_may_mention_a_block(tmp_path: Path) -> None:
     assert len(pragmas(tmp_path, Scope())[0]) == 1
 
 
-def test_a_scope_limits_the_lines_but_a_region_counts_anywhere_in_a_file_it_touches(tmp_path: Path) -> None:
-    tree(
-        tmp_path,
-        {"a.py": "x = 1  # pragma: no mutate\n# pragma: no mutate block\n\ny = 2\nz = 3  # pragma: no mutate\n"},
+def test_a_pragma_counts_anywhere_in_a_file_the_scope_touches(tmp_path: Path) -> None:
+    """It can hide other lines: the rest of its statement, or everything below it."""
+    source = "x = 1  # pragma: no mutate\n# pragma: no mutate block\n\ny = 2\n"
+    tree(tmp_path, {"a.py": source})
+    assert pragmas(tmp_path, parse(["a.py:4-4"])) == (
+        ["a.py:1: x = 1  # pragma: no mutate"],
+        ["a.py:2: # pragma: no mutate block"],
     )
-    region = ["a.py:2: # pragma: no mutate block"]  # it hides y, and the scope is only y
-    assert pragmas(tmp_path, parse(["a.py:4-4"])) == ([], region)
-    assert pragmas(tmp_path, parse(["a.py:5-5"])) == (["a.py:5: z = 3  # pragma: no mutate"], region)
     assert pragmas(tmp_path, parse(["b.py"])) == ([], [])
 
 

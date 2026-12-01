@@ -120,3 +120,10 @@ def test_a_ref_that_is_no_commit_is_a_clear_error(repo: Path) -> None:
     git(repo, "tag", "a-file", "HEAD:b.py")
     with pytest.raises(ValueError, match="'a-file' is not a commit"):
         entries(repo, "a-file")
+
+
+@pytest.mark.parametrize("char", ["\f", "\v", "\x1c", "\x85", "\u2028"])
+def test_lines_are_counted_the_way_python_counts_them(char: str) -> None:
+    """str.splitlines() also splits at these: the changed line would get a number further down, out of its function."""
+    before = f"# {char * 5}\ndef f():\n    return 1\n"
+    assert spans(before, before.replace("1", "2")) == [(3, 3)]

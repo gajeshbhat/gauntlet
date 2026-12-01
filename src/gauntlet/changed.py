@@ -30,9 +30,14 @@ def _old(source: Path, ref: str, names: list[str]) -> dict[str, str]:
     return found
 
 
+def _lines(text: str) -> list[str]:
+    """The lines as Python numbers them; str.splitlines() also splits at form feeds and more."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n").split("\n") if text else []
+
+
 def spans(old: str, new: str) -> list[tuple[int, int]]:
     """The line ranges of `new` that are not in `old`; removed lines count as the line that took their place."""
-    before, after = old.splitlines(), new.splitlines()
+    before, after = _lines(old), _lines(new)
     if before == after:
         return []
     found: list[tuple[int, int]] = []

@@ -1,5 +1,8 @@
 """Reading files named by untrusted input without leaving the project or exhausting memory."""
 
+import codecs
+import io
+import tokenize
 from pathlib import Path
 
 from gauntlet.errors import GauntletError
@@ -25,11 +28,26 @@ def inside(root: Path, rel: str) -> Path:
     return path
 
 
+def _is_utf8(data: bytes) -> bool:
+    """Whether Python itself would decode this source as UTF-8 (PEP 263: a comment at the top can say otherwise)."""
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    except SyntaxError:  # an unknown encoding, or bytes that are not valid in it
+        return False
+    return encoding == "utf-8-sig" or codecs.lookup(encoding).name == "utf-8"
+
+
 def read_text(path: Path, limit: int) -> str:
+    """A Python source as Python reads it. Any encoding but UTF-8 is refused: in some, what looks like a comment here
+    (and to mutmut) is code to Python."""
     size = path.stat().st_size
     if size > limit:
         raise GauntletError(f"{path} is {size} bytes, over the {limit} byte limit")
+    data = path.read_bytes()
+    if not _is_utf8(data):
+        raise GauntletError(f"{path} is not valid UTF-8, or declares another encoding")
     try:
-        return path.read_text()
+        text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        raise GauntletError(f"{path} is not valid UTF-8") from None
+        raise GauntletError(f"{path} is not valid UTF-8, or declares another encoding") from None
+    return text.replace("\r\n", "\n").replace("\r", "\n")

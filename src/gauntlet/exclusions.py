@@ -32,24 +32,18 @@ def _is_region(comment: str) -> bool:
 
 
 def pragmas(root: Path, scope: Scope) -> tuple[list[str], list[str]]:
-    """(single-line pragmas in scope, pragmas that hide a whole region), each as `file:line: code`.
+    """(single-line pragmas, pragmas that hide a whole region) in the files the scope touches, as `file:line: code`.
 
-    A region counts wherever it is in a file the scope touches: it can hide lines far below the comment."""
+    Wherever they are in the file: either kind can hide lines other than its own."""
     single: list[str] = []
     regions: list[str] = []
-    for rel in (f for f in source_files(root) if not is_test(f)):
+    for rel in (f for f in source_files(root) if scope.touches(f) and not is_test(f)):
         text = read_text(inside(root, rel), MAX_SOURCE_BYTES)
         try:
             found = comments(text)
         except GauntletError as e:
             raise GauntletError(f"cannot analyse {rel}: {e}") from None
         lines = text.split("\n")
-        for n, comment in found:
-            shown = f"{rel}:{n}: {lines[n - 1].strip()}"
-            if not _is_pragma(comment):
-                continue
-            if _is_region(comment):
-                regions += [shown] if scope.touches(rel) else []
-            elif scope.contains(rel, n):
-                single.append(shown)
+        for n, comment in (c for c in found if _is_pragma(c[1])):
+            (regions if _is_region(comment) else single).append(f"{rel}:{n}: {lines[n - 1].strip()}")
     return single, regions
