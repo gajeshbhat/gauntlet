@@ -7,10 +7,10 @@
     {
       "name": "gauntlet",
       "source": "./",
-      "description": "Quality gates for Python code written by AI agents"
+      "description": "Find out whether tests for AI-written Python really check it"
     }
   ],
   "metadata": {
-    "description": "Quality gates for Python code written by AI agents"
+    "description": "Find out whether tests for AI-written Python really check it"
   }
 }

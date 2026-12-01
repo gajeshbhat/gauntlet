@@ -1,7 +1,7 @@
 {
   "name": "gauntlet",
-  "version": "0.2.0",
-  "description": "Prove agent-written Python code works: CRAP, mutation, architecture, exclusion and spec gates",
+  "version": "0.3.0",
+  "description": "Find out whether tests for AI-written Python really check it: CRAP scores, mutation testing and layer rules, with limits kept outside the repo",
   "author": {
     "name": "Gajesh Bhat"
   },

@@ -1,23 +1,28 @@
 [project]
-name = "gauntlet-workspace"
-version = "0.2.0"
-description = "Dev workspace for gauntlet (not published)"
+name = "gauntlet"
+version = "0.3.0"
+description = "Checks how well tests cover AI-written Python, with limits the repository cannot change"
+readme = "README.md"
+authors = [
+    { name = "Gajesh Bhat", email = "gajeshbht@gmail.com" }
+]
 requires-python = ">=3.12"
-dependencies = ["gauntlet-core[openshell]", "gauntlet-python"]
+license = "MIT"
+dependencies = ["grimp==3.20"]
 
-[tool.uv]
-package = false
+[project.optional-dependencies]
+openshell = ["openshell==0.1.9"]
 
-[tool.uv.workspace]
-members = ["packages/*"]
+[project.scripts]
+gauntlet = "gauntlet.cli:main"
 
-[tool.uv.sources]
-gauntlet-core = { workspace = true }
-gauntlet-python = { workspace = true }
+[build-system]
+requires = ["uv_build>=0.12.21,<0.14.0"]
+build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "mutmut>=3.8.1",
+    "openshell==0.1.9",
     "pyright>=1.1.414",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
@@ -27,26 +32,22 @@ dev = [
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-src = ["packages/gauntlet-core/src", "packages/gauntlet-python/src"]
+src = ["src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "C90"]
 
 [tool.ruff.lint.per-file-ignores]
-"**/tests/**" = ["E501"]  # test data tables read better on one line
+"tests/**" = ["E501"]  # test data tables read better on one line
 
 [tool.ruff.lint.mccabe]
-max-complexity = 8  # same ceiling the clean gate enforces on target repos
+max-complexity = 8  # the same ceiling gauntlet's CRAP limit sets
 
 [tool.pyright]
-include = ["packages"]
-extraPaths = ["packages/gauntlet-core/src", "packages/gauntlet-python/src"]
+include = ["src", "tests"]
+extraPaths = ["src", "tests"]
 typeCheckingMode = "strict"
 
 [tool.pytest.ini_options]
-addopts = "--cov=gauntlet --cov=gauntlet_python --cov-branch --cov-fail-under=100 --cov-report=term-missing --cov-report=json"
-testpaths = ["packages/*/tests"]
-
-[tool.mutmut]
-source_paths = ["packages/gauntlet-core/src/gauntlet/", "packages/gauntlet-python/src/gauntlet_python/"]
-pytest_add_cli_args = ["--no-cov"]
+addopts = "--cov=gauntlet --cov-branch --cov-fail-under=100 --cov-report=term-missing"
+testpaths = ["tests"]

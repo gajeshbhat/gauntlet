@@ -1,24 +1,27 @@
 ---
 name: gauntlet
-description: Prove AI-written code works instead of reading it: CRAP, mutation, architecture, exclusion and spec gates. Use when the user says "gauntlet", "prove this works", or "run the quality gates".
-argument-hint: "[init|run|check] [path]"
+description: Find out whether a Python project's tests really check its code, using CRAP scores, mutation testing and optional layer rules. Use when the user says "gauntlet", "are these tests any good", or "run the quality gates".
+argument-hint: "[run] [path]"
 ---
-Work from the project root. Never edit `~/.config/gauntlet/policy.toml` or a repo's `gauntlet.toml` to make a gate
-pass.
+Work from the root of the git repository. Never edit the policy (`~/.config/gauntlet/policy.toml`), run `gauntlet pin`,
+or loosen `gauntlet.toml` to make a check pass. Those are the user's decisions.
 
 ## Setup
-1. `command -v gauntlet || uv tool install "gauntlet-core[python] @ git+https://github.com/gajeshbhat/gauntlet@v0.2.0#subdirectory=packages/gauntlet-core"`.
-2. `run` executes the project's tests on this machine (a private copy, minimal environment). For isolation the user
-   can set `sandbox = "openshell"` in the policy (`gauntlet-core[openshell]` and a gateway).
-3. No `gauntlet.toml`: `gauntlet init .`.
+1. If `gauntlet --version` isn't 0.3 or later, run `uv tool uninstall gauntlet-core` (if installed), then
+   `uv tool install git+https://github.com/gajeshbhat/gauntlet@v0.3.0`. Never use `uvx gauntlet`: it's another project.
+2. `run` executes the project's tests on this machine, in a copy that is not isolated. Don't run code the user doesn't
+   trust without `--sandbox openshell`, which needs the `openshell` extra and a gateway.
 
 ## Use
-- `gauntlet run .` proves the project (`--report EVIDENCE.md` to share). While iterating, `gauntlet run . --changed`
-  checks only uncommitted work and `--changed main` the whole branch: much faster. Finish with a full run.
-  `gauntlet check .` re-checks the last run; "stale" means run again.
-- A `survived` line is `file:line: mutant: survived [old -> new]`: no test fails when `old` becomes `new` in the
-  function at `file:line`. Add the assertion that does.
-- Exit codes: 0 pass; 1 gate failed; 2 refused or error (read the message).
-- Fix the cause: split complex functions, add missing tests, strengthen tests that let mutants survive. Never add
-  ignore comments (`# pragma: no cover|no mutate`, `nosec`), coverage `omit`, or relax a limit.
-- Report gate output verbatim.
+- While working, use `gauntlet run . --changed` (uncommitted work) or `--changed main` (the whole branch). Finish with
+  a full `gauntlet run .`. No config is needed.
+- Exit codes: 0 passed; 1 a check failed; 2 gauntlet could not check, which is never a pass (read the message).
+- `CRAP`: test the branches, or split the function.
+- `survived [old -> new]`: no test fails when `old` becomes `new`. Add the assertion that does.
+- `suspicious`: these tests fail even without a planted bug. Make them pass on their own and in parallel.
+- `no mutants`: mutmut can't change that code (it's decorated, for example). Move its logic into a plain function that
+  the tests check. If it's already a plain function, or that isn't practical, ask the user about `max_unmutated`. If
+  it's a test, move the tests to a top-level `tests/` folder.
+- Fix the cause. Never add `# pragma: no mutate`, delete or skip tests, or change how the tests run to raise a score.
+- Show gauntlet's output as is, along with what `.gauntlet/EVIDENCE.md` says was skipped or not proven. A pass doesn't
+  replace code review.

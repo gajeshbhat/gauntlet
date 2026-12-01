@@ -1,0 +1,123 @@
+"""Pins the exact output of things whose precise wording and shape other tools depend on."""
+
+import re
+from importlib.metadata import version
+from pathlib import Path
+
+import pytest
+from helpers import git, tree
+
+from gauntlet import runner
+from gauntlet.config import Config
+from gauntlet.policy import Policy
+from gauntlet.report import render
+from gauntlet.results import GateResult
+from gauntlet.snapshot import snapshot
+
+
+# ---- the commands that run in the sandbox
+@pytest.mark.parametrize("bad", ["../x", "a/../b", "/abs", "a b", "a;b", "-x", ""])
+def test_unsafe_paths(bad: str) -> None:
+    with pytest.raises(ValueError, match=f"^unsafe path {re.escape(repr(bad))}$"):
+        runner.steps(Config(src=bad), "/p", ("a.py",))
+
+
+# ---- the evidence report
+def test_report_in_full() -> None:
+    results = [
+        GateResult("clean", True, "clean: 5 function(s) checked, 0 over CRAP 8"),
+        GateResult("arch", False, "arch: 3 module(s) checked, 1 violation(s)", ("a.py:1: x imports outer layer y",)),
+    ]
+    text = render(
+        results,
+        scope="mod.py:3-9",
+        fingerprint="f" * 64,
+        config_sha256="c" * 64,
+        policy=Policy(crap_ceiling=7, mutation_floor=91, max_exclusions=3),
+        created="2026-10-16T12:00:00+00:00",
+        command="gauntlet run .",
+    )
+    assert (
+        text
+        == f"""# Evidence report
+
+Generated 2026-10-16T12:00:00+00:00 by gauntlet {version("gauntlet")}.
+
+- Scope: mod.py:3-9
+- Source fingerprint: `{"f" * 64}`
+- gauntlet.toml sha256: `{"c" * 64}`
+- Policy: crap ceiling 7, mutation floor 91, exclusion budget 3, unmutated budget 0
+
+## Gates
+
+| Gate | Result | Summary |
+|---|---|---|
+| clean | PASS | clean: 5 function(s) checked, 0 over CRAP 8 |
+| arch | FAIL | arch: 3 module(s) checked, 1 violation(s) |
+
+**Overall: FAIL**
+
+### arch
+
+- `a.py:1: x imports outer layer y`
+
+## What this does not prove
+
+- The gates measure the code against the configured constraints; they cannot show those constraints are complete.
+- Tests can forge coverage or mutation results; a sandbox protects the host, not the numbers.
+- Mutation testing samples the mutants its tool generates; a surviving or missing mutant is no proof either way.
+- A human should review the code and its tests, not only this report.
+
+## Reproduce
+
+```
+gauntlet run .
+```
+"""
+    )
+
+
+# ---- every gate reports in the same, complete shape
+def committed(root: Path, files: dict[str, str]) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    tree(root, files)
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "x", "--no-gpg-sign", "--allow-empty"],
+    ):
+        git(root, *args)
+    return root
+
+
+# ---- snapshots
+def test_snapshot_creates_nested_destinations_and_nested_files(tmp_path: Path) -> None:
+    repo = committed(tmp_path / "repo", {"a/b/c.py": "1\n", "a/b/d.py": "2\n", "a/e.py": "3\n"})
+    dest = tmp_path / "deep" / "er" / "snap"
+    snapshot(repo, dest)
+    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()) == [
+        "a/b/c.py",
+        "a/b/d.py",
+        "a/e.py",
+    ]
+    assert (dest / "a" / "b" / "c.py").read_text() == "1\n"
+    assert (dest / "a" / "b" / "d.py").read_text() == "2\n"
+    assert dest.stat().st_mode & 0o777 == 0o700
+
+
+def test_snapshot_accepts_an_existing_empty_destination(tmp_path: Path) -> None:
+    repo = committed(tmp_path / "repo", {"a.py": "1\n"})
+    dest = tmp_path / "snap"
+    dest.mkdir()
+    snapshot(repo, dest)
+    assert (dest / "a.py").read_text() == "1\n"
+
+
+def test_snapshot_limits_are_exact(tmp_path: Path) -> None:
+    repo = committed(tmp_path / "repo", {"a.py": "x" * 10, "b.py": "y" * 10})
+    snapshot(repo, tmp_path / "ok1", max_bytes=20, max_files=2)  # exactly at both limits
+    assert sorted(p.name for p in (tmp_path / "ok1").iterdir()) == ["a.py", "b.py"]
+    with pytest.raises(ValueError, match="over the 19 byte limit"):
+        snapshot(repo, tmp_path / "bad1", max_bytes=19, max_files=2)
+    with pytest.raises(ValueError, match="more than 1 files"):
+        snapshot(repo, tmp_path / "bad2", max_bytes=20, max_files=1)
