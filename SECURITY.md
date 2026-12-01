@@ -1,40 +1,45 @@
 # Security model
 
-## What gauntlet defends against
+gauntlet assumes an agent may change anything in the repo to pass, but can't change your policy file or gauntlet
+itself. It makes cheating harder to get past it. It does not prove that code is correct, or replace review.
 
-| Threat | Defence |
+## What it defends against
+
+| Trick | Defence |
 |---|---|
-| An agent weakening its own rules | Limits live in your policy file outside the repo; `gauntlet.toml` may only tighten them and can be pinned by hash. |
-| A gate passing because it checked nothing | Empty coverage, a scope matching nothing, or no layers under `gauntlet arch` is an error (exit 2). Under `check` and `run` a missing `[layers]` is reported as skipped; set `require_arch = true` in the policy to make it fail. |
-| Stale or swapped results | Artifacts are hashed and bound to the source (HEAD plus every tracked and untracked file) in a manifest; any edit to either is refused. |
-| Reading outside the project | Paths from coverage data, specs and symlinks must resolve inside the project root; inputs are size-capped; hostile input exits 2, not with a stack trace. |
-| Hiding code from the gates | Exclusion comments are budgeted (the patterns list every ignore hint the pinned coverage tool honours); coverage `omit`/`include`/`exclude_*` and mutmut `do_not_mutate` are refused in `pyproject.toml`, `.coveragerc`, `setup.cfg` and `tox.ini`. Source files are listed through git (tracked and untracked, not ignored), whatever their directory is called. A source file absent from the report counts as 0%, and a function with branches but no measured lines counts as uncovered. |
-| Running project code on your machine | Gates only read artifacts. By default tests and mutation runs execute on your machine, in a private copy of the repo (0700 temp dir), with a minimal environment and a hard timeout: they are not isolated, and `run` says so. Set `sandbox = "openshell"` (or `--sandbox openshell`) to run them in an OpenShell sandbox instead: no host mount, no network except the package index. |
-| Commands chosen by the repo | Commands, tool versions and output names are fixed in gauntlet. |
-| Git being turned against us | Git is only asked for file names and, for `--changed`, old file contents (`cat-file`); contents are hashed and compared in Python, so no diff, textconv or clean/smudge filter from repo config or `.gitattributes` ever runs. |
+| Loosening the limits | They live in your policy, outside the repo. `gauntlet.toml` can only be stricter. A pinned file that changes, disappears or becomes a symlink is refused. |
+| Configuring the tools to skip code | gauntlet supplies the mutmut, coverage.py and layer-check settings. The repo's settings, coverage's built-in exclusions and `pragma: no cover` have no effect. |
+| Reusing old results | Nothing is read from an earlier run. mutmut's cache and old coverage data aren't used. Changing the source during a run voids it. |
+| Hiding code in the source | Functions are found with Python's parser. `no mutate` comments need a budget in the policy (default 0), and `block`, `start` and `end` are never allowed. Source must be UTF-8, because other encodings can hide code in comments. |
+| Using code mutmut skips | A function with branches but no mutants fails, unless the policy has a budget (default 0). This includes code outside `src`. |
+| Counting test errors as caught bugs | Coverage is off during mutation testing, so a coverage threshold can't count as a caught bug. mutmut's timeouts are its defaults. |
+| Importing around the layers | Indirect imports count. Each layer must exist and belong to the project. |
+| Checking nothing | No functions, no mutants, or a scope that touches neither exits `2`. A source file missing from the coverage report counts as 0%. The report shows a missing `[layers]` as skipped; `require_arch` makes it fail. |
+| Attacking gauntlet itself | Paths and links must stay inside the project, and files have size limits. Commands are fixed. Git runs no hooks, filters or diff drivers. The layer check never imports project code. |
+
+[`tests/test_bypasses.py`](tests/test_bypasses.py) runs most of these against real projects, and well-tested ones that must pass.
 
 ## What it does not defend against
 
-- **Forged numbers.** Tests can write any coverage or mutation result, sandboxed or not. A sandbox protects your host,
-  not the measurements. Read the spec the tests encode.
-- **Hostile code on the default setting.** With `sandbox = "local"`, project code runs as you: it can read your files
-  and use your network, and its environment is only scrubbed, not sealed. Do not run untrusted code locally, and do not run it with secrets in reach. A sandbox
-  escape from OpenShell is that project's to defend.
-- **Hidden code outside the patterns.** Settings or hints gauntlet does not know about (an unusual build file, a hint inside
-  a multi-line construct) still hide code; the pragma patterns match line by line.
-- **Unpinned transitive dependencies.** Tool versions are pinned, but the tools pull their own dependencies unhashed,
-  and the project's dependencies resolve as the project says.
-- **Code outside functions.** CRAP scores functions. Top-level statements (scripts, module bodies) are not scored.
-- **A planted or narrowed mutation report.** The mutation report is removed just before the mutation run, but repo code
-  runs in the same place as the tools and can still forge it (see "Forged numbers").
-- **A narrowed mutation scope.** mutmut's `source_paths`/`paths_to_mutate` and `pytest --cov-config` live in the repo and
-  are not policed. Compare the mutant count in the evidence report with the size of the code.
-- **An incomplete spec.** Gates show the code meets the stated constraints, not that the constraints are enough.
-- **Mutation-tool noise.** Reported kills and survivors are samples, not proofs.
+- **Forged results.** Tests, `conftest.py`, pytest plugins, dependencies and build tools run alongside the tools, and
+  can change their reports. A sandbox doesn't prevent this. Review changes to them.
+- **Fewer tests.** The repo's pytest settings still choose which tests run. Tests that fail only under mutmut are left
+  out of mutation testing, and their names are printed. Running fewer tests should lower the score, not raise it.
+- **Weak tests in code that has a mutant.** One mutant is enough to pass the unmutated-code check. mutmut skips some
+  expressions in functions it does mutate, such as `len()` and `isinstance()` calls and complex default values.
+  Functions without branches, and code outside functions, may not be checked.
+- **Harmful code on your machine.** By default, project code runs as you: it can read your files and use your network.
+  Use OpenShell for code you don't trust. Protecting against sandbox escapes is OpenShell's job.
+- **Changes to the policy or CI workflow.** Keep both out of the agent's reach. On your own machine, an agent running
+  as you can edit `~/.config/gauntlet/policy.toml`; only a separate CI job or user account can prevent that.
+- **Unlocked dependencies.** gauntlet pins its tools, but not all of those tools' own dependencies.
+- **Incomplete requirements.** Good tests for the wrong behaviour still pass.
+- **Files that change and change back during a run.** gauntlet compares the source at the start and end of each run.
 
-Report a vulnerability by opening a private security advisory on the repository.
+**v0.2 and earlier:** repo settings and source comments can bypass the checks, and `check` can accept results from
+different source. Upgrade, and don't rely on those versions as a security control.
 
 ## Reporting a vulnerability
 
-Use GitHub's private vulnerability reporting (Security tab, "Report a vulnerability") and do not open a public issue.
-Include the gauntlet version and a minimal reproduction. Expect an acknowledgement within a week.
+Use GitHub's private vulnerability reporting (Security tab, "Report a vulnerability"), not a public issue. Include the
+gauntlet version and a small example. Expect a reply within a week.

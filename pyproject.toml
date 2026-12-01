@@ -11,7 +11,7 @@ license = "MIT"
 dependencies = ["grimp==3.20"]
 
 [project.optional-dependencies]
-openshell = ["openshell==0.1.7"]
+openshell = ["openshell==0.1.9"]
 
 [project.scripts]
 gauntlet = "gauntlet.cli:main"
@@ -22,7 +22,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "openshell==0.1.7",
+    "openshell==0.1.9",
     "pyright>=1.1.414",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
