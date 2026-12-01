@@ -12,7 +12,6 @@ order = [
   "gauntlet.arch",
   "gauntlet.imports",
   "gauntlet.exclusions",
-  "gauntlet.excludes",
   "gauntlet.snapshot",
   "gauntlet.policy",
   "gauntlet.provenance",

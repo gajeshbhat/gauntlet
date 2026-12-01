@@ -19,7 +19,7 @@ from gauntlet.safefs import MAX_ARTIFACT_BYTES
 from gauntlet.sandbox import ExecResult, Sandbox
 from gauntlet.scope import EVERYTHING, Scope
 from gauntlet.snapshot import snapshot
-from gauntlet.steps import ARTIFACTS, MUTATION, Step
+from gauntlet.steps import ARTIFACTS, COVERAGE_RC, MUTATION, OWNED_COVERAGE, Step
 from gauntlet.steps import steps as fixed_steps
 
 OUT_DIR = ".gauntlet-out"
@@ -38,16 +38,21 @@ def steps(cfg: Config, project_dir: str, files: tuple[str, ...]) -> list[Step]:
     return fixed_steps(posixpath.normpath(_safe_path(cfg.src)), project_dir, out, files)
 
 
+def _checkable(source: Path, scope: Scope) -> list[str]:
+    """The source files in scope, outside the tests."""
+    names = [f for f in source_files(source) if not is_test(f)]
+    found = scope.files(names) if scope.entries else names
+    if not found:
+        raise GauntletError("nothing to check: the scope touches no source file outside the tests")
+    return found
+
+
 def to_mutate(source: Path, cfg: Config, scope: Scope) -> tuple[str, ...]:
     """The files the mutation step mutates: those in scope, outside the tests, under src. Never none.
 
     A scope that leaves none has nothing to prove, and says so before any test runs."""
-    names = source_files(source)
-    picked = [f for f in (scope.files(names) if scope.entries else names) if not is_test(f)]
-    if not picked:
-        raise GauntletError("nothing to check: the scope touches no source file outside the tests")
     src = posixpath.normpath(_safe_path(cfg.src))
-    found = tuple(f for f in picked if src == "." or f.startswith(f"{src}/"))
+    found = tuple(f for f in _checkable(source, scope) if src == "." or f.startswith(f"{src}/"))
     if not found:
         raise GauntletError(f"nothing to mutate: no source file in scope is under src ({src!r})")
     return found
@@ -131,6 +136,7 @@ def produce(
         snap = Path(tmp) / "project"
         snapshot(source, snap)
         (snap / OUT_DIR).mkdir()
+        (snap / OUT_DIR / COVERAGE_RC).write_text(OWNED_COVERAGE)
         box = make_sandbox(snap)
         plan = steps(cfg, box.project_dir, files)
         try:

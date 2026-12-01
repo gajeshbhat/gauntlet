@@ -2,32 +2,11 @@
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
-from gauntlet.exclusions import PRAGMA
 from gauntlet.steps import OWNED_MUTMUT, RESULTS_MUTMUT, RUN_MUTMUT, Step, steps
-
-
-def test_exclusion_pattern_matches_what_python_uses() -> None:
-    for text in ("x = 1  # pragma: no cover", "x = 1  # pragma: no mutate", "x  # nosec", "y  #   nosec"):
-        assert PRAGMA.search(text), text
-    assert not PRAGMA.search("x = 1  # an ordinary comment")
-
-
-VARIANTS = ("# pragma no cover", "# pragma:nocover", "# PRAGMA: NO COVER", "#pragma nocover", "# pragma: no branch")
-
-
-def test_exclusion_pattern_catches_every_variant_coverage_py_honours() -> None:
-    from coverage.config import DEFAULT_EXCLUDE  # pyright: ignore[reportMissingTypeStubs]
-
-    for text in VARIANTS:
-        assert PRAGMA.search(text), text
-    for default in (d for d in DEFAULT_EXCLUDE if "pragma" in d):
-        for text in VARIANTS[:4]:
-            assert re.search(default, text), (default, text)  # the variants really are ones coverage.py skips
 
 
 def test_python_steps_in_full() -> None:
@@ -36,8 +15,9 @@ def test_python_steps_in_full() -> None:
     owned = ("python3", "-I", "-c", OWNED_MUTMUT, "src", "2", "src/a.py", "src/b.py")
     env = (("SETUPTOOLS_SCM_PRETEND_VERSION", "0.0.0"),)
     assert steps("src", "/tmp/snap", "/tmp/snap/.gauntlet-out", ("src/a.py", "src/b.py")) == [
-        Step("tests", (*uv, "--with", "pytest-cov==7.1.0", "pytest", "-q", "--cov=src", "--cov-branch",
-                       "--cov-report=json:/tmp/snap/.gauntlet-out/coverage.json"), None, 3600, True, env),
+        Step("tests", (*uv, "--with", "pytest-cov==7.1.0", "--with", "coverage==7.18.0", "pytest", "-q", "--cov=src",
+                       "--cov-branch", "--cov-report=json:/tmp/snap/.gauntlet-out/coverage.json",
+                       "--cov-config=/tmp/snap/.gauntlet-out/coveragerc", "--cov-fail-under=0"), None, 3600, True, env),
         Step("mutation", ("python3", "-I", "-c", RUN_MUTMUT, *uv, *tools, *owned, "run"), None, 7200, False, env),
         Step("mutation-results", (*uv, *tools, "python3", "-I", "-c", RESULTS_MUTMUT, *owned),
              "mutmut-results.txt", 1800, True, env),

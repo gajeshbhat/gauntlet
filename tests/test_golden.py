@@ -118,15 +118,14 @@ def test_arch_result_shape(tmp_path: Path, lax: Path) -> None:
 
 
 def test_exclusions_result_shape(tmp_path: Path, lax: Path) -> None:
-    tree(tmp_path, {"gauntlet.toml": 'language = "python"\n', "a.py": "x = 1  # nosec\n"})
-    (tmp_path / ".coveragerc").write_text("[run]\nomit = a.py\n")
+    tree(tmp_path, {"a.py": "x = 1  # pragma: no mutate\n# pragma: no mutate block\n"})
     assert run_json(tmp_path, lax, "exclusions", str(tmp_path)) == [
         {
             "gate": "exclusions",
             "ok": False,
-            "summary": "exclusions: 1 comment(s) (budget 10), 1 config exclude(s)",
-            "findings": ["a.py:1: x = 1  # nosec", ".coveragerc: coverage omit a.py"],
-            "stats": {"comments": 1, "config": 1},
+            "summary": "exclusions: 1 `no mutate` comment(s) (budget 0), 1 block or start/end (never allowed)",
+            "findings": ["a.py:1: x = 1  # pragma: no mutate", "a.py:2: # pragma: no mutate block"],
+            "stats": {"single": 1, "regions": 1},
         }
     ]
 

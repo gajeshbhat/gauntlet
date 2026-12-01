@@ -11,10 +11,17 @@ COVERAGE = "coverage.json"
 MUTATION = "mutmut-results.txt"
 ARTIFACTS = (COVERAGE, MUTATION)  # every file the checks read
 PYTEST_COV = "pytest-cov==7.1.0"
+COVERAGE_PY = "coverage==7.18.0"
 MUTMUT = "mutmut==3.8.1"
 # The private copy has no git history, so projects that read their version from git (setuptools-scm, hatch-vcs) cannot
 # build without one.
 ENV = (("SETUPTOOLS_SCM_PRETEND_VERSION", "0.0.0"),)
+
+# coverage.py reads this instead of any configuration of the repository's, which could exclude code. `(?!)` matches
+# nothing: it also turns off the built-in exclusions (`pragma: no cover`, `if TYPE_CHECKING:`). The data file is a
+# fresh one, so that `--cov-append` finds nothing to add to.
+COVERAGE_RC = "coveragerc"
+OWNED_COVERAGE = "[run]\ndata_file = .gauntlet-out/.coverage\n[report]\nexclude_lines =\n    (?!)\n"
 
 
 @dataclass(frozen=True)
@@ -95,14 +102,11 @@ print("\\n".join(shown.get(line, line) for line in lines))
 
 
 def _tests(src: str, project: str, out: str) -> Step:
-    uv = ("uv", "run", "--project", project)
+    uv = ("uv", "run", "--project", project, "--with", PYTEST_COV, "--with", COVERAGE_PY)
+    # The project's own threshold counts its own exclusions, which are off here: gauntlet judges coverage by CRAP.
+    owned = (f"--cov-config={out}/{COVERAGE_RC}", "--cov-fail-under=0")
     report = f"--cov-report=json:{out}/{COVERAGE}"
-    return Step(
-        "tests",
-        (*uv, "--with", PYTEST_COV, "pytest", "-q", f"--cov={src}", "--cov-branch", report),
-        timeout=3600,
-        env=ENV,
-    )
+    return Step("tests", (*uv, "pytest", "-q", f"--cov={src}", "--cov-branch", report, *owned), timeout=3600, env=ENV)
 
 
 def _mutmut(src: str, project: str, files: tuple[str, ...]) -> list[Step]:

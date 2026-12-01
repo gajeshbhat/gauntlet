@@ -14,7 +14,7 @@ from typing import Any
 from gauntlet.config import Config, boolean, choice, integer
 from gauntlet.errors import GauntletError
 
-BOOLS = ("allow_config_excludes", "allow_unstamped", "require_pin", "require_arch")
+BOOLS = ("allow_unstamped", "require_pin", "require_arch")
 RANGES = {
     "crap_ceiling": (0, 1000),
     "mutation_floor": (0, 100),
@@ -27,8 +27,7 @@ SANDBOXES = ("local", "openshell")
 class Policy:
     crap_ceiling: int = 8  # repo crap.max may be lower, never higher
     mutation_floor: int = 90  # repo mutation.min_score may be higher, never lower
-    max_exclusions: int = 10  # budget of `pragma: no mutate|cover` / nolint / nosec in scope
-    allow_config_excludes: bool = False  # coverage `omit` / mutmut `do_not_mutate` in the repo config
+    max_exclusions: int = 0  # budget of single-line `# pragma: no mutate` comments in scope
     allow_unstamped: bool = False  # accept artifacts with no provenance manifest
     require_pin: bool = False  # refuse a gauntlet.toml that was never pinned
     require_arch: bool = False  # a gauntlet.toml without [layers] fails the check instead of skipping the arch gate

@@ -7,7 +7,7 @@ from gauntlet.errors import GauntletError
 
 def _resolve(node: ast.ImportFrom, package: list[str]) -> str:
     if node.level == 0:
-        return node.module or ""  # pragma: no mutate (module is only None for relative imports)
+        return node.module or ""  # module is only None for relative imports
     base = package[: len(package) - (node.level - 1)]
     return ".".join([*base, *([node.module] if node.module else [])])
 

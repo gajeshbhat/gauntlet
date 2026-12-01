@@ -32,7 +32,7 @@ class Sandbox(Protocol):
 
     def ensure(self) -> None: ...
 
-    def exec(  # pragma: no mutate (interface stub)
+    def exec(
         self, argv: Sequence[str], env: Mapping[str, str | None] | None = None, timeout: int = 600
     ) -> ExecResult: ...
 

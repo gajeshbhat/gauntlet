@@ -22,6 +22,10 @@ class Scope:
             _matches(path, name) and (span is None or (span[0] <= hi and lo <= span[1])) for name, span in self.entries
         )
 
+    def touches(self, path: str) -> bool:
+        """Whether any part of the file is in scope."""
+        return not self.entries or any(_matches(path, name) for name, _ in self.entries)
+
     def __str__(self) -> str:
         """As `--only` takes it, for the evidence report."""
         shown = [name if span is None else f"{name}:{span[0]}-{span[1]}" for name, span in self.entries]

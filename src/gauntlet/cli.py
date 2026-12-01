@@ -13,7 +13,6 @@ from gauntlet import (
     arch,
     changed,
     crap,
-    excludes,
     exclusions,
     mutation,
     policy,
@@ -90,15 +89,13 @@ def _harden(run: Run) -> GateResult:
 
 
 def _exclusions(run: Run) -> GateResult:
-    pragmas = exclusions.pragmas(run.source, run.scope)
-    configured = excludes.config_excludes(run.source)
-    ok = len(pragmas) <= run.policy.max_exclusions and (run.policy.allow_config_excludes or not configured)
+    single, regions = exclusions.pragmas(run.source, run.scope)
+    ok = len(single) <= run.policy.max_exclusions and not regions
     summary = (
-        f"exclusions: {len(pragmas)} comment(s) (budget {run.policy.max_exclusions}), "
-        f"{len(configured)} config exclude(s)"
+        f"exclusions: {len(single)} `no mutate` comment(s) (budget {run.policy.max_exclusions}), "
+        f"{len(regions)} block or start/end (never allowed)"
     )
-    stats = {"comments": len(pragmas), "config": len(configured)}
-    return GateResult("exclusions", ok, summary, tuple(pragmas + configured), stats)
+    return GateResult("exclusions", ok, summary, (*single, *regions), {"single": len(single), "regions": len(regions)})
 
 
 def _check(run: Run) -> list[GateResult]:

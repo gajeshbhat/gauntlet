@@ -76,3 +76,9 @@ def test_files_are_the_names_an_entry_points_at() -> None:
 def test_a_scope_reads_as_only_takes_it() -> None:
     assert str(parse(["a.go:10-20", "lib/", "b.go"])) == "a.go:10-20, lib/, b.go"
     assert str(parse([])) == "all source"
+
+
+def test_a_scope_touches_a_file_when_any_entry_names_it() -> None:
+    assert parse([]).touches("a.py")
+    assert parse(["a.py:5-5"]).touches("a.py") and parse(["src/"]).touches("src/a.py")
+    assert not parse(["a.py:5-5"]).touches("b.py")

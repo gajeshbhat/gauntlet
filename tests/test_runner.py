@@ -324,3 +324,16 @@ def test_a_sandbox_that_fails_to_start_is_still_removed(repo: Path, tmp_path: Pa
     with pytest.raises(ValueError, match="cannot start"):
         runner.produce(repo, Config(), tmp_path / "out", factory)
     assert made[0].removed and not made[0].calls
+
+
+def test_coverage_is_given_gauntlets_configuration_before_anything_runs(repo: Path, tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    def behave(argv: Sequence[str], project: Path) -> ExecResult:
+        if "--cov-branch" in argv:
+            seen.append((project / runner.OUT_DIR / "coveragerc").read_text())
+        return python_behaviour(argv, project)
+
+    factory, _ = make(behave)
+    runner.produce(repo, Config(), tmp_path / "out", factory)
+    assert seen == ["[run]\ndata_file = .gauntlet-out/.coverage\n[report]\nexclude_lines =\n    (?!)\n"]

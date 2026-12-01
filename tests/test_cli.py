@@ -222,24 +222,23 @@ def test_check_skips_arch_visibly_when_no_layers(tmp_path: Path, capsys: Out, cl
     assert "arch: skipped (no layers configured)" in capsys.readouterr().out
 
 
-def test_exclusion_comments_are_budgeted(tmp_path: Path, write_policy: Callable[[str], Path], capsys: Out) -> None:
-    py_project(tmp_path, covered=True)
-    (tmp_path / "mod.py").write_text(BRANCHY + "x = 1  # pragma: no cover\ny = 2  # nosec\n")
-    pol = write_policy("allow_unstamped = true\nmax_exclusions = 1\n")
-    assert main(["exclusions", str(tmp_path), "--policy", str(pol)]) == 1
-    assert "exclusions: 2 comment(s) (budget 1)" in capsys.readouterr().out
-    pol = write_policy("allow_unstamped = true\nmax_exclusions = 2\n")
-    assert main(["exclusions", str(tmp_path), "--policy", str(pol)]) == 0
-
-
-def test_config_excludes_fail_unless_the_policy_allows_them(
-    tmp_path: Path, write_policy: Callable[[str], Path]
+def test_line_pragmas_have_a_budget_of_none_unless_the_policy_gives_one(
+    tmp_path: Path, write_policy: Callable[[str], Path], capsys: Out
 ) -> None:
     py_project(tmp_path, covered=True)
-    (tmp_path / ".coveragerc").write_text("[run]\nomit = mod.py\n")
-    assert main(["exclusions", str(tmp_path), "--policy", str(write_policy("allow_unstamped = true\n"))]) == 1
-    allowed = write_policy("allow_unstamped = true\nallow_config_excludes = true\n")
-    assert main(["exclusions", str(tmp_path), "--policy", str(allowed)]) == 0
+    (tmp_path / "mod.py").write_text(BRANCHY + "x = 1  # pragma: no mutate\n")
+    assert main(["exclusions", str(tmp_path), "--policy", str(write_policy(""))]) == 1
+    assert "exclusions: 1 `no mutate` comment(s) (budget 0), 0 block" in capsys.readouterr().out
+    assert main(["exclusions", str(tmp_path), "--policy", str(write_policy("max_exclusions = 1\n"))]) == 0
+
+
+def test_no_budget_allows_a_region_pragma(tmp_path: Path, write_policy: Callable[[str], Path], capsys: Out) -> None:
+    py_project(tmp_path, covered=True)
+    (tmp_path / "mod.py").write_text(BRANCHY + "# pragma: no mutate block\nx = 1\n")
+    assert main(["exclusions", str(tmp_path), "--policy", str(write_policy("max_exclusions = 99\n"))]) == 1
+    out = capsys.readouterr().out
+    assert "mod.py:17: # pragma: no mutate block" in out
+    assert out.endswith("(budget 99), 1 block or start/end (never allowed)\n")
 
 
 def test_json_output(tmp_path: Path, cli_run: Callable[..., int]) -> None:
@@ -379,7 +378,7 @@ def test_stamp_lists_what_it_stamped(tmp_path: Path, capsys: Out) -> None:
 
 def test_check_fails_when_any_gate_fails(tmp_path: Path, cli_run: Callable[..., int]) -> None:
     py_project(tmp_path, covered=True)
-    (tmp_path / "mod.py").write_text(BRANCHY + "x = 1  # nosec\n" * 11)
+    (tmp_path / "mod.py").write_text(BRANCHY + "x = 1  # pragma: no mutate\n")
     assert cli_run("clean", tmp_path) == 0
     assert cli_run("exclusions", tmp_path) == 1
     assert cli_run("check", tmp_path) == 1

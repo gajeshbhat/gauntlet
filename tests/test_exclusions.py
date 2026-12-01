@@ -7,36 +7,80 @@ from gauntlet.exclusions import pragmas
 from gauntlet.scope import Scope, parse
 
 
-def test_counts_every_kind_of_exclusion_comment(tmp_path: Path) -> None:
-    tree(tmp_path, {"a.py": "x = 1  # pragma: no mutate\ny = 2  # pragma: no cover\nz = 3  # nosec\nw = 4\n"})
-    assert pragmas(tmp_path, Scope()) == [
-        "a.py:1: x = 1  # pragma: no mutate",
-        "a.py:2: y = 2  # pragma: no cover",
-        "a.py:3: z = 3  # nosec",
-    ]
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "# pragma: no mutate",
+        "# pragma: no mutate: why",
+        "# note # pragma: no cover, no mutate",
+        "# pragma: please no mutate",
+    ],
+)
+def test_every_comment_mutmut_honours_counts(tmp_path: Path, comment: str) -> None:
+    tree(tmp_path, {"a.py": f"x = 1\ny = 2  {comment}\n"})
+    assert pragmas(tmp_path, Scope()) == ([f"a.py:2: y = 2  {comment}"], [])
 
 
-def test_only_python_files_and_not_ignored_ones(tmp_path: Path) -> None:
-    tree(tmp_path, {".gitignore": ".venv/\n", ".venv/lib/x.py": "# pragma: no cover\n"})
-    tree(tmp_path, {"notes.txt": "# pragma: no cover\n", "src/real.py": "y = 1  # pragma: no cover\n"})
-    assert pragmas(tmp_path, Scope()) == ["src/real.py:1: y = 1  # pragma: no cover"]
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = 1  # pragma: no cover",
+        "x = 1  # nosec",
+        "x = '# pragma: no mutate'",
+        "x = 1  #pragma: no mutate",
+        "# no mutate",
+    ],
+)
+def test_what_mutmut_ignores_does_not_count(tmp_path: Path, line: str) -> None:
+    tree(tmp_path, {"a.py": f"{line}\n"})
+    assert pragmas(tmp_path, Scope()) == ([], [])
 
 
-def test_tracked_code_is_checked_whatever_its_directory_is_called(tmp_path: Path) -> None:
-    tree(tmp_path, {"src/app/venv/x.py": "# nosec\n", "vendor/y.py": "# nosec\n", "node_modules/m.py": "# nosec\n"})
-    assert len(pragmas(tmp_path, Scope())) == 3
+@pytest.mark.parametrize("tail", ["block", "start", "end", ": block", "block, because", ":  start of it"])
+def test_a_pragma_that_hides_more_than_its_line_is_a_region(tmp_path: Path, tail: str) -> None:
+    tree(tmp_path, {"a.py": f"# pragma: no mutate {tail}\n"})
+    assert pragmas(tmp_path, Scope()) == ([], [f"a.py:1: # pragma: no mutate {tail}"])
 
 
-def test_scope_limits_the_files_and_lines_counted(tmp_path: Path) -> None:
-    tree(tmp_path, {"a.py": "# nosec\n\n# nosec\n"})
-    assert len(pragmas(tmp_path, parse(["a.py:3-3"]))) == 1
-    assert pragmas(tmp_path, parse(["b.py"])) == []
+def test_a_line_pragma_may_mention_a_block(tmp_path: Path) -> None:
+    tree(tmp_path, {"a.py": "x = 1  # pragma: no mutate (not a block)\n"})
+    assert len(pragmas(tmp_path, Scope())[0]) == 1
+
+
+def test_a_scope_limits_the_lines_but_a_region_counts_anywhere_in_a_file_it_touches(tmp_path: Path) -> None:
+    tree(
+        tmp_path,
+        {"a.py": "x = 1  # pragma: no mutate\n# pragma: no mutate block\n\ny = 2\nz = 3  # pragma: no mutate\n"},
+    )
+    region = ["a.py:2: # pragma: no mutate block"]  # it hides y, and the scope is only y
+    assert pragmas(tmp_path, parse(["a.py:4-4"])) == ([], region)
+    assert pragmas(tmp_path, parse(["a.py:5-5"])) == (["a.py:5: z = 3  # pragma: no mutate"], region)
+    assert pragmas(tmp_path, parse(["b.py"])) == ([], [])
+
+
+def test_only_python_sources_outside_the_tests_and_never_ignored_files(tmp_path: Path) -> None:
+    line = "x = 1  # pragma: no mutate\n"
+    skipped = {
+        ".gitignore": ".venv/\n",
+        ".venv/x.py": line,
+        "notes.txt": line,
+        "tests/test_a.py": line,
+        "conftest.py": line,
+    }
+    tree(tmp_path, {**skipped, "src/tests/real.py": line, "vendor/venv/y.py": line})
+    single, _ = pragmas(tmp_path, Scope())
+    assert [s.partition(":")[0] for s in single] == ["src/tests/real.py", "vendor/venv/y.py"]
+
+
+def test_a_form_feed_does_not_shift_the_lines(tmp_path: Path) -> None:
+    tree(tmp_path, {"a.py": "x = 1\n\f\ny = 2  # pragma: no mutate\n"})
+    assert pragmas(tmp_path, Scope())[0] == ["a.py:3: y = 2  # pragma: no mutate"]
 
 
 def test_symlinks_out_of_the_root_are_refused(tmp_path: Path) -> None:
     root = tmp_path / "root"
     tree(root, {})
-    (tmp_path / "outside.py").write_text("# nosec\n")
+    (tmp_path / "outside.py").write_text("x = 1\n")
     (root / "link.py").symlink_to(tmp_path / "outside.py")
     with pytest.raises(ValueError, match="escapes the project root"):
         pragmas(root, Scope())

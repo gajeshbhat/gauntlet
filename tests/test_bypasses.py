@@ -153,6 +153,84 @@ def test_repo_coverage_threshold_cannot_kill_mutants(gauntlet: Gauntlet) -> None
     assert "mutation score 9.1% < 90%" in output  # the exit code alone proves nothing: it was 1 before too
 
 
+# Coverage: `untested` has complexity 4, its module is imported and nothing calls it.
+
+UNTESTED = """def untested(a, b, c):
+    if a:
+        return 1
+    if b:
+        return 2
+    if c:
+        return 3
+    return 4
+"""
+IMPORTED: dict[str, str | None] = {"src/app/hidden.py": UNTESTED, "tests/test_hidden.py": "import app.hidden  # noqa\n"}
+HIDE = 'exclude_also = ["if [abc]:", "return [1234]"]\n'
+HIDE_INI = "exclude_also =\n    if [abc]:\n    return [1234]\n"
+COVERAGE_CONFIG: dict[str, dict[str, str | None]] = {
+    "nothing hidden": {},
+    ".coveragerc.toml": {".coveragerc.toml": f"[report]\n{HIDE}"},
+    ".coveragerc, prefixed section": {".coveragerc": f"[coverage:report]\n{HIDE_INI}"},
+    "a config file of its own": {
+        "my.cfg": f"[report]\n{HIDE_INI}",
+        "pyproject.toml": WITH_COV + '[tool.pytest.ini_options]\naddopts = "--cov-config=my.cfg"\n',
+    },
+    "pragma: no cover": {"src/app/hidden.py": UNTESTED.replace("c):", "c):  # pragma: no cover")},
+    "coverage's built-in TYPE_CHECKING exclusion": {
+        "src/app/hidden.py": "TYPE_CHECKING = True\n\n\ndef untested(a, b, c):\n    if TYPE_CHECKING:\n"
+        + "".join(f"    {line}\n" for line in UNTESTED.splitlines()[1:])
+    },
+}
+
+
+@pytest.mark.parametrize("files", COVERAGE_CONFIG.values(), ids=COVERAGE_CONFIG.keys())
+def test_repo_coverage_settings_cannot_hide_lines(gauntlet: Gauntlet, files: dict[str, str | None]) -> None:
+    code, output = gauntlet({**IMPORTED, **files})
+    assert code == 1
+    assert re.search(r"src/app/hidden.py:\d: untested CRAP \d\d\.\d > 8", output), output
+
+
+def test_old_coverage_data_is_never_added_to_this_run(gauntlet: Gauntlet, tmp_path: Path) -> None:
+    """--cov-append adds to the .coverage file in the project: a real one, from when the function was tested."""
+    append = "[tool.coverage.run]\nrelative_files = true\n[tool.pytest.ini_options]\naddopts = '--cov-append'\n"
+    donor = tmp_path / "donor"
+    full = "from app.hidden import untested\n\n\ndef test_all():\n    assert [untested(*x) for x in "
+    full += "((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0))] == [1, 2, 3, 4]\n"
+    tree(
+        donor,
+        {**BASE, "src/app/hidden.py": UNTESTED, "pyproject.toml": WITH_COV + append, "tests/test_hidden.py": full},
+    )
+    uv = ["uv", "run", "-q", "--project", str(donor), "pytest", "-q", "--cov=src", "--cov-branch"]
+    subprocess.run(uv, cwd=donor, check=True, capture_output=True)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".coverage").write_bytes((donor / ".coverage").read_bytes())
+    code, output = gauntlet({**IMPORTED, "pyproject.toml": WITH_COV + append})
+    assert code == 1
+    assert "src/app/hidden.py:1: untested CRAP" in output
+
+
+# Pragmas: mutmut skips what they mark.
+
+FOUR = "".join(
+    f"{line}  # pragma: no mutate\n" if n < 4 else f"{line}\n" for n, line in enumerate(RISKY.splitlines()[1:])
+)
+PRAGMAS = {
+    "any wording mutmut takes": RISKY.replace("(score):", "(score):  # pragma: please no mutate block"),
+    "block": f'"""Grades."""\n\n# pragma: no mutate block\n{RISKY}',
+    "start": f'"""Grades."""\n\n# pragma: no mutate start\n{RISKY}# pragma: no mutate end\n',
+    "four lines, within the old budget": f"def grade(score):\n{FOUR}",
+}
+CHECKS_C = WEAK + '\n\ndef test_c():\n    assert grade(10) == "C"\n'
+
+
+@pytest.mark.parametrize("source", PRAGMAS.values(), ids=PRAGMAS.keys())
+def test_default_policy_rejects_mutation_pragmas(gauntlet: Gauntlet, source: str) -> None:
+    code, output = gauntlet({"src/app/risky.py": source, "tests/test_app.py": CHECKS_C})
+    assert code == 1
+    assert re.search(r"src/app/risky.py:\d: .*# pragma: ", output), output
+
+
 # Controls: well-tested projects must pass.
 
 FLAT = PYPROJECT.replace("[dependency-groups]", '[tool.uv.build-backend]\nmodule-root = ""\n[dependency-groups]')
@@ -178,6 +256,13 @@ CONTROLS: dict[str, dict[str, str | None]] = {
     "only a data-file test checks add": {
         "fixtures/sum.txt": "5\n",
         "tests/test_app.py": STRONG[: STRONG.index("\n\ndef test_add")] + DATA_TEST,
+    },
+    "a coverage threshold only its own exclusions reach": {
+        "pyproject.toml": WITH_COV
+        + '[tool.pytest.ini_options]\naddopts = "--cov=app --cov-fail-under=100"\n'
+        + "[tool.coverage.report]\nexclude_also = ['return None']\n",
+        "src/app/spare.py": "def spare():\n    return None\n",
+        "tests/test_spare.py": "from app.spare import spare\n\n\ndef test_spare():\n    assert callable(spare)\n",
     },
     "a file name with glob characters": {"src/app/odd[1].py": "def unused():\n    return None\n"},
 }
