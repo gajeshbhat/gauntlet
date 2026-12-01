@@ -150,7 +150,7 @@ def test_changed_limits_the_run_to_the_lines_that_differ_from_head(
     monkeypatch.setattr(cli, "MAKE_SANDBOX", factory)
     report = tmp_path.parent / f"{tmp_path.name}-evidence.md"
     assert main(["run", str(root), "--changed", "--report", str(report)]) == 1  # h is new and nothing covers it
-    assert ["fake-mutate", "mutmut", "mod.py"] in seen
+    assert ["fake-mutate", "mod.py"] in seen
     out = capsys.readouterr().out
     assert "clean: 1 function(s) checked, 0 over CRAP 8" in out  # h alone, not g
     assert "stray: survived" not in out

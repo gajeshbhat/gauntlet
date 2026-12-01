@@ -10,9 +10,8 @@ from pathlib import Path
 import lizard_languages  # pyright: ignore[reportMissingTypeStubs]
 
 from gauntlet import languages
-from gauntlet.config import Config
 from gauntlet.plugin import Step
-from gauntlet_python import LANGUAGE, mutmut
+from gauntlet_python import LANGUAGE
 from gauntlet_python.steps import OWNED_MUTMUT, RESULTS_MUTMUT, RUN_MUTMUT
 
 
@@ -62,7 +61,7 @@ def test_python_steps_in_full() -> None:
     tools = ("--with", "pytest-cov==7.1.0", "--with", "mutmut==3.8.1")
     owned = ("python3", "-I", "-c", OWNED_MUTMUT, "src", "2", "src/a.py", "src/b.py")
     env = (("SETUPTOOLS_SCM_PRETEND_VERSION", "0.0.0"),)
-    assert LANGUAGE.steps("src", "/tmp/snap", "/tmp/snap/.gauntlet-out", "mutmut", ("src/a.py", "src/b.py")) == [
+    assert LANGUAGE.steps("src", "/tmp/snap", "/tmp/snap/.gauntlet-out", ("src/a.py", "src/b.py")) == [
         Step("tests", (*uv, "--with", "pytest-cov==7.1.0", "pytest", "-q", "--cov=src", "--cov-branch",
                        "--cov-report=json:/tmp/snap/.gauntlet-out/coverage.json"), None, 3600, True, env),
         Step("mutation", ("python3", "-I", "-c", RUN_MUTMUT, *uv, *tools, *owned, "run"), None, 7200, False, env),
@@ -121,11 +120,6 @@ def test_a_mutmut_without_the_function_gauntlet_replaces_stops_the_run(tmp_path:
     done = _owned(tmp_path, "def _renamed_reader(): ...\n", "src", "1", "src/a.py", "run")
     assert (done.returncode, done.stdout) == (1, "")
     assert "_config_reader" in done.stderr
-
-
-def test_mutmut_is_the_registered_default_tool() -> None:
-    assert LANGUAGE.mutation["mutmut"] is mutmut.TOOL
-    assert Config.mutation_tool == "mutmut"
 
 
 FAKE_MUTMUT = """
@@ -234,9 +228,9 @@ def test_every_helper_runs_isolated_so_a_project_module_cannot_stand_in_for_the_
     tmp_path: Path,
 ) -> None:
     """The project is the working directory, and `python3 -c` would import its `re.py` before the real one."""
-    plan = LANGUAGE.steps("src", "/p", "/p/out", "mutmut", ()) + LANGUAGE.steps("src", "/p", "/p/out", "cosmic-ray", ())
+    plan = LANGUAGE.steps("src", "/p", "/p/out", ("src/a.py",))
     scripts = [step.argv[i - 2 : i] for step in plan for i, arg in enumerate(step.argv) if arg == "-c"]
-    assert scripts == [("python3", "-I")] * 7
+    assert scripts == [("python3", "-I")] * 4
 
     (tmp_path / "re.py").write_text("raise SystemExit('the project hijacked the helper')\n")
     hijacked = subprocess.run([sys.executable, "-c", "import re"], cwd=tmp_path, capture_output=True, text=True)

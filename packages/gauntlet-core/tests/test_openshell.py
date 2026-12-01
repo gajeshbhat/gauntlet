@@ -20,7 +20,9 @@ def _on_this_machine(argv: Sequence[str]) -> list[str]:
         return list(argv)
     if argv[:3] == ["stat", "-c", "%s"]:
         return ["stat", "-f", "%z", *argv[3:]]
-    return [arg.replace("base64 -w0 ", "base64 -i ") for arg in argv]
+    if argv[-1].startswith("base64 -w0 "):  # its base64 also ends the line
+        return [*argv[:-1], argv[-1].replace("-w0", "-i").replace(" > ", " | tr -d '\\n' > ")]
+    return list(argv)
 
 
 class FakeBox:

@@ -45,11 +45,11 @@ class Language:
     coverage_file: str  # the artifact the clean gate reads
     image: str  # the image of an OpenShell sandbox (isolation is optional; commands otherwise run on this machine)
     artifacts: tuple[str, ...]  # every file the gates read; `stamp` binds these
-    # (safe src path, project dir, output dir, mutation tool, files to mutate) -> the fixed commands. The mutation step
+    # (safe src path, project dir, output dir, files to mutate) -> the fixed commands. The mutation step
     # must mutate exactly these files, whatever the repository's own configuration says.
-    steps: Callable[[str, str, str, str, tuple[str, ...]], list[Step]]
+    steps: Callable[[str, str, str, tuple[str, ...]], list[Step]]
     read_coverage: Callable[[str], Lines]
-    mutation: dict[str, MutationTool]  # by the name `[mutation] tool` takes; core defaults to "mutmut"
+    mutation: MutationTool
     imports: Callable[[str, list[str]], list[tuple[int, str]]]  # (source, its package) -> (line, imported module)
     comments: Callable[[str], list[tuple[int, str]]]  # source -> (line, comment text); real comments only
     config_excludes: Callable[[Path], list[str]]  # exclusion settings in the repo's own tool config

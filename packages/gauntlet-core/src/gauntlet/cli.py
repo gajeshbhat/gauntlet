@@ -90,7 +90,7 @@ def _clean(run: Run) -> GateResult:
 
 def _harden(run: Run) -> GateResult:
     cfg = run.cfg
-    tool = languages.get(cfg.language).mutation[cfg.mutation_tool]
+    tool = languages.get(cfg.language).mutation
     _trusted(run, [tool.artifact])
     m = harden.check(read_artifact(run.art, tool.artifact, tool.how), tool, run.source, run.scope)
     ok = m.pct >= cfg.mutation_min

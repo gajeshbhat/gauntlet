@@ -35,9 +35,7 @@ def _safe_path(value: str) -> str:
 
 def steps(cfg: Config, project_dir: str, files: tuple[str, ...]) -> list[Step]:
     out = f"{project_dir}/{OUT_DIR}"
-    return languages.get(cfg.language).steps(
-        posixpath.normpath(_safe_path(cfg.src)), project_dir, out, cfg.mutation_tool, files
-    )
+    return languages.get(cfg.language).steps(posixpath.normpath(_safe_path(cfg.src)), project_dir, out, files)
 
 
 def to_mutate(source: Path, cfg: Config, scope: Scope) -> tuple[str, ...]:
@@ -62,7 +60,7 @@ def output_tail(done: ExecResult) -> str:
 
 
 def _stale(box: Sandbox, cfg: Config) -> tuple[str, ...]:
-    report = languages.get(cfg.language).mutation[cfg.mutation_tool].artifact
+    report = languages.get(cfg.language).mutation.artifact
     return (f"{box.project_dir}/{OUT_DIR}/{report}", f"{box.project_dir}/{MUTANTS}")
 
 

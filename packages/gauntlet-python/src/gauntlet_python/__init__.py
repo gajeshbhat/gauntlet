@@ -4,7 +4,7 @@ from pathlib import Path
 
 from gauntlet.plugin import Language
 
-from . import cosmic, mutmut
+from . import mutmut
 from .coverage import coveragepy
 from .excludes import comments, config_excludes
 from .imports import imports_at
@@ -40,7 +40,7 @@ LANGUAGE = Language(
     artifacts=("coverage.json", "mutmut-results.txt"),
     steps=steps,
     read_coverage=coveragepy,
-    mutation={"mutmut": mutmut.TOOL, "cosmic-ray": cosmic.TOOL},
+    mutation=mutmut.TOOL,
     imports=imports_at,
     comments=comments,
     config_excludes=config_excludes,

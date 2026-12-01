@@ -12,10 +12,10 @@ from gauntlet.errors import GauntletError
 from gauntlet.plugin import Language, Lines, MutationTool, Step, Where
 
 
-def steps(src: str, project: str, out: str, tool: str, only: tuple[str, ...]) -> list[Step]:
+def steps(src: str, project: str, out: str, files: tuple[str, ...]) -> list[Step]:
     return [
         Step("tests", ("fake-test", src, out), timeout=3600),
-        Step("mutation", ("fake-mutate", tool, *only), timeout=7200, must_pass=False),
+        Step("mutation", ("fake-mutate", *files), timeout=7200, must_pass=False),
         Step("mutation-results", ("fake-results",), "mutmut-results.txt"),
     ]
 
@@ -77,10 +77,7 @@ FAKE = Language(
     artifacts=("coverage.json", "mutmut-results.txt"),
     steps=steps,
     read_coverage=coverage,
-    mutation={
-        "mutmut": tool("run the fake mutator (or: gauntlet run)"),
-        "other": tool("run the other fake mutator (or: gauntlet run)"),
-    },
+    mutation=tool("run the fake mutator (or: gauntlet run)"),
     imports=imports,
     comments=comments,
     config_excludes=config_excludes,

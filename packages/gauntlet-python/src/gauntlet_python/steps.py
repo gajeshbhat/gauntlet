@@ -8,7 +8,6 @@ from gauntlet.plugin import Step
 
 PYTEST_COV = "pytest-cov==7.1.0"
 MUTMUT = "mutmut==3.8.1"
-COSMIC_RAY = "cosmic-ray==8.7.0"
 # The private copy has no git history, so projects that read their version from git (setuptools-scm, hatch-vcs) cannot
 # build without one.
 ENV = (("SETUPTOOLS_SCM_PRETEND_VERSION", "0.0.0"),)
@@ -80,101 +79,6 @@ print("\\n".join(shown.get(line, line) for line in lines))
 """.strip()
 
 
-# Cosmic Ray needs the mutable files listed (never tests, hidden or generated dirs): those of the files in scope
-# (the arguments after the output directory), or all of them. Its test command runs inside each worker's own copy of
-# the project, hence the relative `--project .`.
-CONFIGURE_CR = """
-import json, sys
-from pathlib import Path
-root, src, out, only = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), set(sys.argv[4:])
-def mutable(path):
-    parts = path.relative_to(root).parts
-    skipped = any(p.startswith(".") or p in ("tests", "test", "mutants") for p in parts)
-    return not skipped and not (path.name.startswith("test_") or path.name == "conftest.py")
-files = sorted(str(p.relative_to(root)) for p in (root / src).rglob("*.py") if mutable(p))
-files = [f for f in files if f in only] if only else files
-command = "uv run --project . --with pytest pytest -x -q"
-(out / "cosmic-ray.toml").write_text(
-    f"[cosmic-ray]\\nmodule-path = {json.dumps(files)}\\ntest-command = {json.dumps(command)}\\n"
-)
-""".strip()
-
-# Cosmic Ray's local distributor runs one mutant at a time; its http distributor runs one per worker, and a worker
-# mutates the files in its own directory. So: baseline first (the tests must pass unmutated, and the timeout is five
-# times how long they took), then one worker per CPU, each in a private copy, then init and exec. A worker or
-# command that fails stops the run with a message; the workers are always stopped and their copies removed.
-# The workers' ports are picked while every probe socket is still open: picked one at a time, a port just released
-# is sometimes handed out again before its worker has bound it, and that worker dies.
-RUN_CR = """
-import json, os, shutil, socket, subprocess, sys, tempfile, time
-from pathlib import Path
-project, out = Path(sys.argv[1]), Path(sys.argv[2])
-base, session = (out / "cosmic-ray.toml").read_text(), out / "session.sqlite"
-def cr(*args, **kwargs):
-    return subprocess.run(["cosmic-ray", *args], capture_output=True, text=True, **kwargs)
-def config(timeout, distributor):
-    path = out / "run.toml"
-    path.write_text(f"{base}timeout = {timeout}\\n\\n[cosmic-ray.distributor]\\n{distributor}\\n")
-    return str(path)
-def fail(message):
-    print(message, file=sys.stderr)
-    sys.exit(1)
-start = time.monotonic()
-done = cr("baseline", config(3600, 'name = "local"'))
-if done.returncode:
-    fail("the tests fail on the unmutated code, so mutation testing cannot start:\\n" + done.stderr[-1500:])
-timeout = max(30, round(5 * (time.monotonic() - start)))
-probes = [socket.socket() for _ in os.sched_getaffinity(0)]
-for probe in probes:
-    probe.bind(("127.0.0.1", 0))
-ports = [probe.getsockname()[1] for probe in probes]
-for probe in probes:
-    probe.close()
-workers, copies = [], []
-try:
-    for port in ports:
-        copy = Path(tempfile.mkdtemp(prefix="cosmic-ray-worker-"))
-        copies.append(copy)
-        skip = shutil.ignore_patterns(".venv", ".gauntlet-out", "mutants")
-        shutil.copytree(project, copy, ignore=skip, dirs_exist_ok=True)
-        command = ["cosmic-ray", "http-worker", "--port", str(port)]
-        quiet = subprocess.DEVNULL
-        workers.append((subprocess.Popen(command, cwd=copy, stdout=quiet, stderr=quiet), port))
-    for proc, port in workers:
-        for _ in range(600):
-            if proc.poll() is not None:
-                fail(f"a cosmic-ray worker exited with code {proc.returncode} before it was ready")
-            try:
-                socket.create_connection(("127.0.0.1", port), 0.1).close()
-                break
-            except OSError:
-                time.sleep(0.1)
-        else:
-            fail(f"a cosmic-ray worker did not listen on port {port} within 60 seconds")
-    urls = json.dumps([f"http://127.0.0.1:{port}" for _, port in workers])
-    final = config(timeout, f'name = "http"\\n\\n[cosmic-ray.distributor.http]\\nworker-urls = {urls}')
-    for command in (("init", final, str(session), "--force"), ("exec", final, str(session))):
-        done = cr(*command)
-        if done.returncode:
-            fail(f"cosmic-ray {command[0]} failed:\\n" + (done.stderr + done.stdout)[-1500:])
-finally:
-    for proc, _ in workers:
-        proc.kill()
-    for copy in copies:
-        shutil.rmtree(copy, ignore_errors=True)
-""".strip()
-
-# `cosmic-ray dump` prints the whole test output and diff of every mutant; keep one short line each.
-DUMP_CR = """
-import json, subprocess, sys
-for line in subprocess.run(sys.argv[1:], capture_output=True, text=True, check=True).stdout.splitlines():
-    item, result = json.loads(line)
-    mutation = item["mutations"][0]
-    status = "pending" if result is None else result["test_outcome"] or result["worker_outcome"]
-    print(f"{mutation['module_path']}:{mutation['start_pos'][0]} {mutation['operator_name']}: {status}")
-""".strip()
-
-
 def _tests(src: str, project: str, out: str) -> Step:
     uv = ("uv", "run", "--project", project)
     report = f"--cov-report=json:{out}/coverage.json"
@@ -186,9 +90,9 @@ def _tests(src: str, project: str, out: str) -> Step:
     )
 
 
-def _mutmut(src: str, project: str, out: str, only: tuple[str, ...]) -> list[Step]:  # noqa: ARG001
+def _mutmut(src: str, project: str, files: tuple[str, ...]) -> list[Step]:
     uv = ("uv", "run", "--project", project, "--with", PYTEST_COV, "--with", MUTMUT)
-    mutmut = ("python3", "-I", "-c", OWNED_MUTMUT, src, str(len(only)), *only)
+    mutmut = ("python3", "-I", "-c", OWNED_MUTMUT, src, str(len(files)), *files)
     run = ("python3", "-I", "-c", RUN_MUTMUT, *uv, *mutmut, "run")
     results = (*uv, "python3", "-I", "-c", RESULTS_MUTMUT, *mutmut)
     return [
@@ -197,19 +101,5 @@ def _mutmut(src: str, project: str, out: str, only: tuple[str, ...]) -> list[Ste
     ]
 
 
-def _cosmic_ray(src: str, project: str, out: str, only: tuple[str, ...]) -> list[Step]:
-    run = ("uv", "run", "--no-project", "--with", COSMIC_RAY, "python3", "-I", "-c")
-    return [
-        Step("mutation-config", ("python3", "-I", "-c", CONFIGURE_CR, project, src, out, *only), timeout=60),
-        Step("mutation", (*run, RUN_CR, project, out), timeout=7200, env=ENV),
-        Step(
-            "mutation-results",
-            (*run, DUMP_CR, "cosmic-ray", "dump", f"{out}/session.sqlite"),
-            "mutmut-results.txt",
-            env=ENV,
-        ),
-    ]
-
-
-def steps(src: str, project: str, out: str, tool: str, only: tuple[str, ...]) -> list[Step]:
-    return [_tests(src, project, out), *(_cosmic_ray if tool == "cosmic-ray" else _mutmut)(src, project, out, only)]
+def steps(src: str, project: str, out: str, files: tuple[str, ...]) -> list[Step]:
+    return [_tests(src, project, out), *_mutmut(src, project, files)]

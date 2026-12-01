@@ -78,11 +78,6 @@ def test_the_src_must_be_a_safe_relative_path(src: str) -> None:
         runner.steps(Config(language="fake", src=src), "/p", ("a.py",))
 
 
-def test_the_plan_is_built_for_the_configured_mutation_tool() -> None:
-    plan = runner.steps(Config(language="fake", mutation_tool="other"), "/p", ("a.py",))
-    assert [s.argv for s in plan if s.name == "mutation"] == [("fake-mutate", "other", "a.py")]
-
-
 def test_without_a_scope_every_source_file_under_src_is_mutated(repo: Path) -> None:
     for name in ("pkg/b.py", "pkg2/c.py", "tests/test_a.py", "pkg/tests/test_d.py", "conftest.py", "notes.txt"):
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -104,7 +99,7 @@ def test_a_scope_names_the_source_files_the_mutation_step_looks_at(repo: Path, t
     assert runner.to_mutate(repo, cfg, scope) == ("a.py",)  # never a test, never a file that is no source
     factory, made = make(python_behaviour)
     runner.produce(repo, cfg, tmp_path / "out", factory, scope)
-    assert [argv for argv, _, _ in made[0].calls if argv[0] == "fake-mutate"] == [["fake-mutate", "mutmut", "a.py"]]
+    assert [argv for argv, _, _ in made[0].calls if argv[0] == "fake-mutate"] == [["fake-mutate", "a.py"]]
 
 
 @pytest.mark.parametrize("only", ["tests/", "notes.txt", "gone.py"])
@@ -288,7 +283,7 @@ def test_the_stale_report_is_removed_by_the_sandbox_right_before_the_mutation_st
     removal = next(i for i, c in enumerate(calls) if c[0][0] == "rm")
     inner = f"{made[0].project}/inner"
     assert calls[removal][0][-2:] == [f"{inner}/.gauntlet-out/mutmut-results.txt", f"{inner}/mutants"]
-    assert calls[removal + 1][0] == ["fake-mutate", "mutmut", "a.py"]  # the mutation run follows at once
+    assert calls[removal + 1][0] == ["fake-mutate", "a.py"]  # the mutation run follows at once
     assert calls[removal][1:] == ({}, 60) and calls[removal][0][:2] == ["rm", "-rf"]
 
 
