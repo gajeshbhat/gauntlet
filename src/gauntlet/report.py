@@ -19,6 +19,10 @@ def _row(r: GateResult) -> str:
     return f"| {r.gate} | {verdict} | {r.summary.replace('|', chr(92) + '|')} |"
 
 
+def _section(title: str, items: Sequence[str]) -> list[str]:
+    return ["", title, "", *[f"- {item}" for item in items]] if items else []
+
+
 def render(
     results: Sequence[GateResult],
     *,
@@ -51,9 +55,7 @@ def render(
         f"**Overall: {overall}**",
     ]
     for r in results:
-        if r.findings:
-            lines += ["", f"### {r.gate}", "", *[f"- `{f}`" for f in r.findings]]
-    if left_out:
-        lines += ["", "## Left out of mutation testing", "", *[f"- {test}" for test in left_out]]
+        lines += _section(f"### {r.gate}", [f"`{f}`" for f in r.findings])
+    lines += _section("## Left out of mutation testing", left_out)
     lines += ["", "## What this does not prove", "", *LIMITS, "", "## Reproduce", "", "```", command, "```", ""]
     return "\n".join(lines)

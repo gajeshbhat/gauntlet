@@ -40,6 +40,8 @@ EVERYTHING = Scope()
 
 
 def _matches(path: str, name: str) -> bool:
+    if name.startswith("/"):  # from the project root: this file only
+        return path == name[1:]
     if name.endswith("/"):  # a directory: everything below it
         return path.startswith(name) or ("/" + name) in path
     return path == name or path.endswith("/" + name)

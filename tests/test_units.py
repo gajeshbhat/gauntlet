@@ -103,3 +103,31 @@ def test_source_nested_too_deep_is_an_error(monkeypatch: pytest.MonkeyPatch) -> 
 def test_what_mutmut_never_mutates(header: str, mutable: bool) -> None:
     (unit,) = units(f"{header}\n    return 1\n")
     assert unit.mutable is mutable
+
+
+@pytest.mark.parametrize("base", ["Enum", "IntFlag", "enum.StrEnum", "Mixin, Flag", "*Flag"])
+@pytest.mark.parametrize("hook", ["__init__", "_generate_next_value_"])
+def test_some_methods_of_what_mutmut_takes_for_an_enum_are_never_mutated(base: str, hook: str) -> None:
+    (method, other) = units(f"class A({base}):\n    def {hook}(self): ...\n    def other(self): ...\n")
+    assert (method.mutable, other.mutable) == (False, True)
+
+
+@pytest.mark.parametrize("header", ["class A:", "class A(Base[Enum]):", "class A(metaclass=Enum):", "def a(Enum=1):"])
+def test_an_init_anywhere_else_is_mutated(header: str) -> None:
+    assert all(u.mutable for u in units(f"{header}\n    def __init__(self): ...\n"))
+
+
+@pytest.mark.parametrize(
+    ("decorator", "mutable"), [("staticmethod", True), ("(staticmethod)", True), ("\uff53taticmethod", False)]
+)
+def test_a_decorator_counts_only_as_it_is_spelled(decorator: str, mutable: bool) -> None:
+    assert units(f"@{decorator}\ndef f(): ...\n")[0].mutable is mutable
+
+
+def test_definitions_nested_too_deep_are_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def too_deep(*args: object) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr(module, "_definitions", too_deep)
+    with pytest.raises(ValueError, match="^RecursionError$"):
+        module.definitions("x = 1\n")

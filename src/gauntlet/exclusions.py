@@ -45,7 +45,9 @@ def pragmas(root: Path, scope: Scope) -> tuple[list[str], list[str]]:
     """(single-line pragmas, pragmas that hide a whole region) in the files the scope touches, as `file:line: code`.
 
     Wherever they are in the file: either kind can hide lines other than its own."""
-    files = [f for f in source_files(root) if scope.touches(f) and not is_test(f)]
-    found = [pragma for rel in files for pragma in _pragmas_in(root, rel)]
-    single = [shown for shown, comment in found if not _is_region(comment)]
-    return single, [shown for shown, comment in found if _is_region(comment)]
+    single: list[str] = []
+    regions: list[str] = []
+    for rel in (f for f in source_files(root) if scope.touches(f) and not is_test(f)):
+        for shown, comment in _pragmas_in(root, rel):
+            (regions if _is_region(comment) else single).append(shown)
+    return single, regions

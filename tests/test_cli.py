@@ -411,10 +411,10 @@ def test_changed_and_only_add_up_to_the_scope(root: Path, monkeypatch: pytest.Mo
     (root / "mod.py").write_text(BRANCHY.replace("return 0", "return -0"))
     assert main(["run", str(root), "--changed"]) == 0
     evidence = root / ".gauntlet" / "EVIDENCE.md"
-    assert "- Scope: mod.py:16-16\n" in evidence.read_text()
+    assert "- Scope: /mod.py:16-16, /mod.py:1-16\n" in evidence.read_text()
     assert f"gauntlet run {root} --changed HEAD\n" in evidence.read_text()
     main(["run", str(root), "--only", "mod.py:1-1", "--only", "x.py", "--changed", "HEAD"])
-    assert "- Scope: mod.py:1-1, x.py, mod.py:16-16\n" in evidence.read_text()
+    assert "- Scope: mod.py:1-1, x.py, /mod.py:16-16, /mod.py:1-16\n" in evidence.read_text()
     assert f"gauntlet run {root} --only mod.py:1-1 --only x.py --changed HEAD\n" in evidence.read_text()
 
 

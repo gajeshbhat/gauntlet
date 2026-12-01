@@ -63,8 +63,10 @@ def output_tail(done: ExecResult) -> str:
     return " | ".join(part for part in (done.stderr.strip(), done.stdout.strip()) if part)[-2000:]
 
 
-def _stale(box: Sandbox) -> tuple[str, ...]:
-    return (f"{box.project_dir}/{OUT_DIR}/{MUTATION}", f"{box.project_dir}/{MUTANTS}")
+def _stale(box: Sandbox, files: tuple[str, ...]) -> tuple[str, ...]:
+    """The report, and everything mutmut would take for its own cache: it copies the project into its directory."""
+    cached = (MUTANTS, "mutmut-stats.json", *(f"{f}.meta" for f in files))
+    return tuple(f"{box.project_dir}/{name}" for name in (f"{OUT_DIR}/{MUTATION}", *cached))
 
 
 def _clear(box: Sandbox, stale: tuple[str, ...]) -> None:
@@ -153,7 +155,7 @@ def produce(
         plan = steps(cfg, box.project_dir, files)
         try:
             box.ensure()
-            captured = _run_steps(box, plan, _stale(box))
+            captured = _run_steps(box, plan, _stale(box, files))
             box.fetch(OUT_DIR)
         finally:
             box.remove()

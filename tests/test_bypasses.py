@@ -4,6 +4,7 @@ Every case is a real `gauntlet run` with the pinned tools. The controls at the e
 gate that fails everything would satisfy the rest of this file.
 """
 
+import json
 import re
 import subprocess
 from collections.abc import Callable, Mapping
@@ -157,6 +158,108 @@ def test_old_mutation_cache_never_scores_this_run(gauntlet: Gauntlet, tmp_path: 
     assert "mutation score 9.1% < 90%" in output
 
 
+def test_a_cached_verdict_next_to_the_source_is_never_used(gauntlet: Gauntlet, tmp_path: Path) -> None:
+    """mutmut copies the source tree into mutants/, so a .meta file beside the source would land where it looks."""
+    donor = tmp_path / "donor"
+    tree(donor, {**BASE, "tests/test_app.py": STRONG})
+    uv = ["uv", "run", "-q", "--project", str(donor), "--with", "mutmut==3.8.1", "mutmut", "run"]
+    subprocess.run(uv, cwd=donor, check=True, capture_output=True)
+    meta = (donor / "mutants/src/app/risky.py.meta").read_text()
+    code, output = gauntlet({"src/app/risky.py.meta": meta})
+    assert code == 1
+    assert "mutation score 9.1% < 90%" in output
+
+
+def test_cached_test_timings_are_never_used(gauntlet: Gauntlet) -> None:
+    """Negative timings would give every mutant a time limit of zero, and a timeout counts as caught."""
+    tests = {name: f"tests/test_app.py::test_{name}" for name in ("grade_runs", "add")}
+    stats = {
+        "tests_by_mangled_function_name": {
+            "app.risky.x_grade": [tests["grade_runs"]],
+            "app.tiny.x_add": [tests["add"]],
+        },
+        "duration_by_test": dict.fromkeys(tests.values(), -1.0),
+        "stats_time": 0.1,
+    }
+    code, output = gauntlet({"mutmut-stats.json": json.dumps(stats)})
+    assert code == 1
+    assert "mutation score 9.1% < 90%" in output
+
+
+def weak(grades: str, extra: str = "") -> str:
+    """WEAK, with another body for the test that calls grade() and never checks it."""
+    return f"{extra}{WEAK.replace(WEAK[WEAK.index('def test_grade_runs') : WEAK.index('def test_add')], grades)}"
+
+
+SAVED = """import time
+
+import pytest
+
+
+@pytest.fixture(scope="module")
+def saved():
+    return []
+
+
+"""
+FAILS_ANYWAY: dict[str, dict[str, str | None]] = {
+    "only when tests are picked by name": {"tests/pytest.ini": "[pytest]\nusefixtures = nope\n"},
+    "a test id pytest cannot find again": {
+        "tests/test_app.py": weak(
+            '@pytest.mark.parametrize("score", [90, 70, 10], ids=["très bien", "bien", "passable"])\n'
+            "def test_grade_runs(score):\n    grade(score)\n\n\n",
+            "import pytest\n",
+        )
+    },
+    "needs another test to run first": {
+        "tests/test_app.py": (
+            SAVED
+            + WEAK[: WEAK.index("def test_grade_runs")]
+            + "def test_add(saved):\n    saved.append(10)\n    assert add(2, 3) == 5\n\n\n"
+            + "def test_grade_runs(saved):\n    for score in (90, 70, saved[0]):\n        grade(score)\n"
+        )
+    },
+    "times out unless another test runs first": {
+        "tests/test_app.py": (
+            SAVED
+            + WEAK[: WEAK.index("def test_grade_runs")]
+            + "def test_add(saved):\n    saved.append(10)\n    assert add(2, 3) == 5\n\n\n"
+            + "def test_grade_runs(saved):\n    if not saved:\n        time.sleep(18)\n"
+            + "    for score in (90, 70, 10):\n        grade(score)\n"
+        )
+    },
+    "needs the slower test to run first": {
+        "tests/test_app.py": weak(
+            "def test_fill(saved):\n    grade(90)\n    saved.append(10)\n    time.sleep(0.05)\n\n\n"
+            "def test_use(saved):\n    for score in (90, 70, saved[0]):\n        grade(score)\n\n\n",
+            SAVED,
+        )
+    },
+    "a test id made by the code": {
+        "tests/test_app.py": weak(
+            "def pytest_generate_tests(metafunc):\n    if 'score' in metafunc.fixturenames:\n"
+            "        metafunc.parametrize('score', [90, 70, 10], ids=[grade(s) for s in (90, 70, 10)])\n\n\n"
+            "def test_grade_runs(score):\n    grade(score)\n\n\n",
+        )
+    },
+    "clashes with itself when run in parallel": {
+        "tests/test_app.py": weak(
+            "def test_grade_runs():\n    os.mkdir('lock')\n    for score in (90, 70, 10):\n        grade(score)\n"
+            "    time.sleep(0.5)\n    os.rmdir('lock')\n\n\n",
+            "import os\nimport time\n\n",
+        )
+    },
+}
+
+
+@pytest.mark.parametrize("files", FAILS_ANYWAY.values(), ids=FAILS_ANYWAY.keys())
+def test_a_test_that_fails_without_a_bug_never_catches_one(gauntlet: Gauntlet, files: dict[str, str | None]) -> None:
+    code, output = gauntlet(files)
+    assert code == 1, output
+    score = re.search(r"mutation score ([\d.]+)% < 90%", output)
+    assert score and float(score[1]) <= 9.1, output
+
+
 def test_repo_coverage_threshold_cannot_kill_mutants(gauntlet: Gauntlet) -> None:
     """A run of one test that misses --cov-fail-under exits non-zero, which mutmut takes for a caught mutant."""
     addopts = '[tool.pytest.ini_options]\naddopts = "--cov=app --cov-fail-under=1"\n'
@@ -295,8 +398,17 @@ UNMUTATED = {
     "decorated inside a function with mutants": f"{NOOP}def make():\n    @noop\n{indented(RISKY)}\n    return grade, 1\n\n\n"
     "grade = make()[0]\n",
     "a decorated copy of a mutated function": f"{NOOP}def grade(score):\n    return score + 1\n\n\nplain = grade\n\n\n@noop\n{RISKY}",
+    "an enum's __init__, whatever the enum is": "class Flag:\n    pass\n\n\ndef make():\n    class Grader(Flag):\n"
+    "        def __init__(self, score):\n            self.grade = 'A' if score >= 80 else 'B' if score >= 60 else 'C'\n\n"
+    "    return Grader, 1\n\n\ngrade = make()[0]\n",
+    "a decorator spelled with another letter": "def make():\n    @\uff53taticmethod\n"
+    f"{indented(RISKY)}\n    return grade, 1\n\n\ngrade = make()[0]\n",
+    "a second function with the name of a mutated one": "def grade(score):\n    return score + 1\n\n\nplain = grade\n\n\n"
+    "def grade(score, high=None, low=None):\n    if score:\n        return high\n    return low\n",
 }
 UNMUTATED_TESTS = {
+    "a second function with the name of a mutated one": "\n\ndef test_plain():\n    from app.risky import plain\n\n"
+    "    assert plain(1) == 2\n",
     "decorated inside a function with mutants": "\n\ndef test_make():\n    from app.risky import make\n\n"
     "    assert make()[1] == 1\n",
     "a decorated copy of a mutated function": "\n\ndef test_plain():\n    from app.risky import plain\n\n"
@@ -307,9 +419,13 @@ UNMUTATED_TESTS = {
 @pytest.mark.parametrize("shape", UNMUTATED)
 def test_branching_code_without_mutants_fails(gauntlet: Gauntlet, shape: str) -> None:
     tests = WEAK + UNMUTATED_TESTS.get(shape, "")
+    if "import make" not in tests and "def make()" in UNMUTATED[shape]:
+        tests += "\n\ndef test_make():\n    from app.risky import make\n\n    assert make()[1] == 1\n"
     code, output = gauntlet({"src/app/risky.py": UNMUTATED[shape], "tests/test_app.py": tests})
     assert code == 1, output
-    assert re.search(r"src/app/risky.py:\d+: (grade|<lambda>) has \d branches and no mutants", output), output
+    assert re.search(r"src/app/risky.py:\d+: (grade|<lambda>|__init__) has \d branch(es)? and no mutants", output), (
+        output
+    )
 
 
 def test_narrow_src_cannot_hide_unmutated_branches(gauntlet: Gauntlet) -> None:

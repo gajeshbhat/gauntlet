@@ -82,3 +82,10 @@ def test_a_scope_touches_a_file_when_any_entry_names_it() -> None:
     assert parse([]).touches("a.py")
     assert parse(["a.py:5-5"]).touches("a.py") and parse(["src/"]).touches("src/a.py")
     assert not parse(["a.py:5-5"]).touches("b.py")
+
+
+def test_a_path_from_the_root_is_that_file_only() -> None:
+    anchored, loose = parse(["/core.py"]), parse(["core.py"])
+    assert anchored.files(["core.py", "app/core.py"]) == ["core.py"]
+    assert anchored.touches("core.py") and not anchored.touches("app/core.py")
+    assert loose.files(["core.py", "app/core.py"]) == ["core.py", "app/core.py"]

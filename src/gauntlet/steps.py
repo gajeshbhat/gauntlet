@@ -38,8 +38,12 @@ class Step:
 
 # Every mutmut command runs through this: `OWNED_MUTMUT <src> <count> <file>... <mutmut arguments>`. The repository's
 # own mutmut settings could skip code or turn every mutant into a timeout, so none is read; mutmut mutates exactly the
-# files listed. Everything else is only copied, so that tests find their data. Pinned with mutmut: it replaces a
-# private function, and stops if that is gone.
+# files listed. Everything else is only copied, so that tests find their data.
+# A failing test, or one that times out, only catches a mutant if it passes without one. So the first time a mutant
+# needs a set of tests, that set first runs on the unchanged code: the same way, with the same limits and order, and
+# twice at once, because mutants run in parallel. If it fails, or pytest cannot find the tests, its mutants are
+# `suspicious`, which is not caught.
+# Pinned with mutmut: it replaces private functions, and stops if one is gone.
 OWNED_MUTMUT = """
 import glob, os, sys
 from mutmut import configuration
@@ -52,6 +56,28 @@ values = {
     "also_copy": sorted(set(os.listdir()) - {".git", ".venv", ".gauntlet-out", "mutants"}),
 }
 configuration._config_reader = lambda: values.get
+from mutmut.runners.harness import BadTestExecutionCommandsException, PytestRunner
+from mutmut.workers.isolation import ForkRunner, MutantResult
+submit, run_tests, passes = ForkRunner.submit, PytestRunner.run_tests, {}
+SUSPICIOUS = 35
+def run_tests_or_suspicious(self, **kwargs):
+    try:
+        return run_tests(self, **kwargs)
+    except BadTestExecutionCommandsException:
+        return SUSPICIOUS
+def submit_if_tests_pass(self, mutant, tests, *limits):
+    tests = sorted(tests)
+    key = tuple(tests)
+    if tests and key not in passes:
+        control = ForkRunner(2, self.test_runner)
+        for _ in range(2):
+            submit(control, "", tests, *limits)
+        passes[key] = not any([os.waitpid(pid, 0)[1] for pid in control._running])
+    if not tests or passes[key]:
+        submit(self, mutant, tests, *limits)
+    else:
+        self._no_tests_results.append(MutantResult(mutant, SUSPICIOUS, 0.0))
+PytestRunner.run_tests, ForkRunner.submit = run_tests_or_suspicious, submit_if_tests_pass
 from mutmut.__main__ import cli
 cli()
 """.strip()

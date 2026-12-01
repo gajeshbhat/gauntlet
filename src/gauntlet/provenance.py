@@ -14,13 +14,16 @@ from pathlib import Path
 from gauntlet.errors import GauntletError
 
 TESTS = re.compile(r"^(tests?/|conftest\.py$)")  # only the top-level test dir: a name inside src/ cannot opt out
-SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.warnAmbiguousRefs=true"]
 GIT_ENV = {
     "PATH": "/usr/bin:/bin",
     "HOME": "/nonexistent",
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_ATTR_NOSYSTEM": "1",
+    "GIT_NO_REPLACE_OBJECTS": "1",  # with the next one: a commit means what its id says
+    "GIT_GRAFT_FILE": "/dev/null",
+    "LC_ALL": "C",  # changed.py reads a warning
     # A partial clone fetches missing objects by running a program its own configuration names: never fetch, and
     # (for a git too old to know the first) allow no transport.
     "GIT_NO_LAZY_FETCH": "1",
@@ -28,9 +31,14 @@ GIT_ENV = {
 }
 
 
-def git_output(source: Path, *args: str, stdin: bytes = b"") -> bytes:
+def run_git(source: Path, *args: str, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
     """Run git on `source` with a scrubbed environment and no repo-configured hooks."""
-    done = subprocess.run(["git", *SAFE_GIT, "-C", str(source), *args], input=stdin, capture_output=True, env=GIT_ENV)
+    command = ["git", *SAFE_GIT, "-C", str(source), *args]
+    return subprocess.run(command, input=stdin, capture_output=True, env=GIT_ENV)
+
+
+def git_output(source: Path, *args: str, stdin: bytes = b"") -> bytes:
+    done = run_git(source, *args, stdin=stdin)
     if done.returncode != 0:
         raise GauntletError(f"{source} is not a git repository (or git refused to read it)")
     return done.stdout

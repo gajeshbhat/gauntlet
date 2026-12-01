@@ -70,15 +70,18 @@ def _refuse_shared_names(modules: dict[str, str], unread: set[str], prefix: str)
         raise GauntletError(f"two sources for the module {name}: rename one")
 
 
+def _parents(module: str) -> list[str]:
+    parts = module.split(".")
+    return [".".join(parts[:n]) for n in range(1, len(parts))]
+
+
 def _packages(modules: dict[str, str]) -> set[str]:
-    """Every module that others are in, and every top-level one."""
-    above = {module.rpartition(".")[0] for module in modules} - {""}
-    while new := {package.rpartition(".")[0] for package in above} - above - {""}:
-        above |= new
-    for package in above & set(modules):
-        if not modules[package].endswith(f"/{INIT}"):  # pkg.py next to pkg/: Python imports only one of them
-            raise GauntletError(f"two sources for the module {package}: rename one")
-    return above | {m for m in modules if modules[m].endswith(f"/{INIT}") or "." not in m}
+    """Every module that others are in, every one that is an `__init__.py`, and every top-level one."""
+    above = {parent for module in modules for parent in _parents(module)}
+    inits = {module for module, rel in modules.items() if rel.endswith(f"/{INIT}")}
+    for package in sorted((above & set(modules)) - inits):  # pkg.py next to pkg/: Python imports only one of them
+        raise GauntletError(f"two sources for the module {package}: rename one")
+    return above | inits | {module for module in modules if "." not in module}
 
 
 def _copy(root: Path, modules: dict[str, str], base: Path) -> None:

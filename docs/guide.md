@@ -21,8 +21,11 @@ one function and one mutant, or the run exits `2`. Finish with a full run.
 
 - **CRAP too high:** test the function's branches, or split it. Above complexity 8, only splitting it helps.
 - **`survived [old -> new]`:** no test fails when `old` becomes `new`. Add the assertion that does.
+- **`suspicious`:** the tests for this code failed without a planted bug. Each set of tests must pass on its own, and
+  while another copy of it runs. Look for tests that depend on others, or share a file, port or folder.
 - **`no mutants`:** mutmut skips most decorated functions (all but a lone `@staticmethod` or `@classmethod`), code under
-  a module-level `if`, methods of nested classes, lambdas outside functions, some special methods (such as `__new__`),
+  a module-level `if`, methods of nested classes, lambdas outside functions, functions that share a name,
+  some special methods (such as `__new__`, or an enum's `__init__`),
   and code outside `src`. Move the logic into a plain function under `src`. A plain function can have none either, if
   mutmut finds nothing to change (a loop that only calls a method, say). Review it, then allow it with `max_unmutated`.
 - **`no mutants` in a test:** move the tests to a top-level `tests/` folder.
@@ -63,7 +66,8 @@ gauntlet run . --policy /etc/gauntlet/policy.toml
 ```
 
 Keep the policy and the workflow where a pull request can't change them. Run the whole project, or use `--changed` with
-a trusted base commit: the default, `HEAD`, has no committed work left to compare. Upload `.gauntlet/EVIDENCE.md` and
+the full ID of a base commit you trust, in a checkout the agent can't write to. The default, `HEAD`, leaves out work
+that is already committed. Upload `.gauntlet/EVIDENCE.md` and
 `.gauntlet/results.json` if you want to keep them.
 
 ## Isolate project code

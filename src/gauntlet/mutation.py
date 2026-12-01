@@ -5,6 +5,7 @@ by a tab and the change the mutant made. mutmut itself never runs here: see step
 """
 
 import ast
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -36,18 +37,26 @@ def _name(module: str, function: str) -> str:
     return f"{module}.{function}".replace(".__init__.", ".")
 
 
+def _mutable_in(prefix: str, parent: ast.Module | ast.ClassDef) -> list[tuple[str, int, int]]:
+    """(mutmut's name in its module, first and last line) of the functions directly in `parent` that it can mutate."""
+    return [
+        (f"{prefix}{node.name}", node.lineno, node.end_lineno or node.lineno)
+        for node in parent.body
+        if isinstance(node, FUNCTION) and is_mutable(node, parent)
+    ]
+
+
 def _functions(rel: str, text: str) -> dict[str, Where]:
     """mutmut's name for each function and method it can mutate (`m.x_f`, `m.xǁClassǁmethod`) -> where it is.
 
-    Of two with one name the last wins: the other one gets no mutants of its own."""
-    module, body = _module(rel), parse(text).body
-    groups = [("x_", body), *((f"xǁ{c.name}ǁ", c.body) for c in body if isinstance(c, ast.ClassDef))]
-    return {
-        _name(module, prefix + node.name): (rel, node.lineno, node.end_lineno or node.lineno)
-        for prefix, nodes in groups
-        for node in nodes
-        if isinstance(node, FUNCTION) and is_mutable(node)
-    }
+    Two that share a name are left out: nobody can tell whose a mutant of that name is."""
+    module, tree = _module(rel), parse(text)
+    found = _mutable_in("x_", tree)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            found += _mutable_in(f"xǁ{node.name}ǁ", node)
+    count = Counter(name for name, _, _ in found)
+    return {_name(module, name): (rel, lo, hi) for name, lo, hi in found if count[name] == 1}
 
 
 def _read(root: Path, rel: str) -> str:

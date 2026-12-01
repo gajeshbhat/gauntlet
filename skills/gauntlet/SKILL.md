@@ -18,6 +18,7 @@ or loosen `gauntlet.toml` to make a check pass. Those are the user's decisions.
 - Exit codes: 0 passed; 1 a check failed; 2 gauntlet could not check, which is never a pass (read the message).
 - `CRAP`: test the branches, or split the function.
 - `survived [old -> new]`: no test fails when `old` becomes `new`. Add the assertion that does.
+- `suspicious`: these tests fail even without a planted bug. Make them pass on their own and in parallel.
 - `no mutants`: mutmut can't change that code (it's decorated, for example). Move its logic into a plain function that
   the tests check. If it's already a plain function, or that isn't practical, ask the user about `max_unmutated`. If
   it's a test, move the tests to a top-level `tests/` folder.

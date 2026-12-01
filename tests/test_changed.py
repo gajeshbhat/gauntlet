@@ -6,6 +6,8 @@ import pytest
 from helpers import git
 
 from gauntlet.changed import entries, spans
+from gauntlet.provenance import git_output
+from gauntlet.scope import Scope
 
 OLD = "a\nb\nc\nd\ne\n"
 
@@ -44,7 +46,7 @@ def test_every_file_is_compared_with_its_own_old_content(repo: Path) -> None:
     git(repo, "commit", "-q", "-m", "more", "--no-gpg-sign")
     (repo / "c.py").write_text("1\n2\n3\n4\n")
     (repo / "pkg" / "a.py").write_text("a\nb\nc\nd\nE\n")
-    assert entries(repo, "HEAD") == [("c.py", (4, 4)), ("pkg/a.py", (5, 5))]
+    assert entries(repo, "HEAD") == [("/c.py", (4, 4)), ("/pkg/a.py", (5, 5))]
 
 
 @pytest.fixture
@@ -71,10 +73,10 @@ def test_entries_are_the_changed_ranges_of_source_files_only(repo: Path) -> None
     (repo / "new.py").write_text("fresh\n")  # untracked: all of it
     (repo / "b.py").unlink()  # deleted: nothing left to check
     assert entries(repo, "HEAD") == [
-        ("has space.py", (2, 2)),
-        ("new.py", None),
-        ("pkg/a.py", (2, 2)),
-        ("pkg/a.py", (6, 6)),
+        ("/has space.py", (2, 2)),
+        ("/new.py", None),
+        ("/pkg/a.py", (2, 2)),
+        ("/pkg/a.py", (6, 6)),
     ]
 
 
@@ -83,9 +85,9 @@ def test_the_comparison_is_against_the_named_commit_and_includes_committed_work(
     (repo / "b.py").write_text("one\nTWO\n")
     git(repo, "commit", "-q", "-am", "work", "--no-gpg-sign")
     (repo / "b.py").write_text("one\nTWO\nthree\n")
-    assert entries(repo, "HEAD") == [("b.py", (3, 3))]
-    assert entries(repo, "main") == [("b.py", (2, 3))]
-    assert entries(repo, "HEAD~1") == [("b.py", (2, 3))]
+    assert entries(repo, "HEAD") == [("/b.py", (3, 3))]
+    assert entries(repo, "main") == [("/b.py", (2, 3))]
+    assert entries(repo, "HEAD~1") == [("/b.py", (2, 3))]
 
 
 def test_old_content_that_is_not_text_makes_the_whole_file_changed(repo: Path) -> None:
@@ -93,7 +95,7 @@ def test_old_content_that_is_not_text_makes_the_whole_file_changed(repo: Path) -
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "bin", "--no-gpg-sign")
     (repo / "bin.py").write_text("text\n")
-    assert entries(repo, "HEAD") == [("bin.py", (1, 1))]
+    assert entries(repo, "HEAD") == [("/bin.py", None)]
 
 
 def test_a_file_whose_name_holds_a_newline_is_in_scope_as_a_whole(repo: Path) -> None:
@@ -101,7 +103,7 @@ def test_a_file_whose_name_holds_a_newline_is_in_scope_as_a_whole(repo: Path) ->
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "odd", "--no-gpg-sign")
     (repo / "b.py").write_text("one\n2\n")
-    assert entries(repo, "HEAD") == [("b.py", (2, 2)), ("odd\nname.py", None)]
+    assert entries(repo, "HEAD") == [("/b.py", (2, 2)), ("/odd\nname.py", None)]
 
 
 @pytest.mark.parametrize("ref", ["-x", "--output=/tmp/x", "a b", "", "a;b", "$(x)", "a\nb"])
@@ -162,7 +164,7 @@ def test_a_project_below_the_top_of_the_repository_is_compared_with_itself(tmp_p
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-q", "-m", "x", "--no-gpg-sign")
     (tmp_path / "sub" / "src" / "a.py").write_text("new\n")  # what the file of that name at the top holds
-    assert entries(tmp_path / "sub", "HEAD") == [("src/a.py", (1, 1))]
+    assert entries(tmp_path / "sub", "HEAD") == [("/src/a.py", (1, 1))]
 
 
 def test_tests_are_not_compared_so_their_encoding_does_not_matter(repo: Path) -> None:
@@ -176,3 +178,85 @@ def test_an_unchanged_byte_order_mark_is_no_change(repo: Path) -> None:
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "bom", "--no-gpg-sign")
     assert entries(repo, "HEAD") == []
+
+
+QUOTED = 'OLD = """\n\n\ndef grade(x):\n    return x or 1\n\n\n# end\n"""\n'
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "line"),
+    [
+        (QUOTED, QUOTED.replace('OLD = """', "OLD = 1").replace('# end\n"""\n', "# end\n"), 4),
+        ("@by(1)\ndef f():\n    return 1\n", "@by(2)\ndef f():\n    return 1\n", 2),
+        (
+            "def f(x):\n    if x:\n        return 1\n    return 2\n\n\ndef g(): ...\n",
+            "def f(x):\n    if x:\n        return 1\n\n\ndef g(): ...\n",
+            1,
+        ),
+        ("def f():\n    return 1\n", "if x:\n    def f():\n        return 1\n\n\ndef f():\n    return 1\n", 2),
+        ("x = 1\nf = lambda: 1\n", "x = 1\nf = (\n    lambda: 2)\n", 3),
+        ("class A:\n    def f(self):\n        return 1\n", "class B:\n    def f(self):\n        return 1\n", 2),
+    ],
+    ids=["out of a string", "decorator", "last line gone", "a second copy", "lambda", "another class"],
+)
+def test_a_function_whose_code_changed_is_in_scope_whichever_lines_did(
+    repo: Path, old: str, new: str, line: int
+) -> None:
+    (repo / "m.py").write_text(old)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "old", "--no-gpg-sign")
+    (repo / "m.py").write_text(new)
+    assert Scope(tuple(entries(repo, "HEAD"))).contains("m.py", line)
+
+
+def test_a_file_whose_old_text_cannot_be_parsed_is_in_scope_as_a_whole(repo: Path) -> None:
+    (repo / "m.py").write_text("def f(:\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "old", "--no-gpg-sign")
+    (repo / "m.py").write_text("def f():\n    return 1\n")
+    assert entries(repo, "HEAD") == [("/m.py", None)]
+
+
+def test_a_function_that_only_moved_is_not_in_scope(repo: Path) -> None:
+    (repo / "m.py").write_text("def f():\n    return 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "old", "--no-gpg-sign")
+    (repo / "m.py").write_text("x = 1\n\n\ndef f():\n    return 1\n")
+    assert not Scope(tuple(entries(repo, "HEAD"))).overlaps("m.py", 4, 5)
+
+
+def commits(repo: Path) -> tuple[str, str]:
+    """Two more commits; m.py changes in the first. Their parents' ids: (before the change, after it)."""
+    ids: list[str] = []
+    for text in ("x = 1\n", "x = 2\n"):
+        (repo / "m.py").write_text(text)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", text, "--no-gpg-sign")
+        ids.append(git_output(repo, "rev-parse", "HEAD").decode().strip())
+    return ids[0], ids[1]
+
+
+@pytest.mark.parametrize(
+    ("ref", "other"), [("trunk", "tag"), ("trunk~0", "tag"), ("origin/main", "tag"), ("origin/main", "branch")]
+)
+def test_a_base_with_two_meanings_is_refused(repo: Path, ref: str, other: str) -> None:
+    old, new = commits(repo)
+    name = ref.partition("~")[0]
+    real = "refs/remotes/origin/main" if name == "origin/main" else "refs/heads/trunk"
+    git(repo, "update-ref", real, old)
+    assert entries(repo, ref) == [("/m.py", (1, 1))]
+    git(repo, "config", "core.warnAmbiguousRefs", "false")
+    git(repo, "update-ref", f"refs/{'tags' if other == 'tag' else 'heads'}/{name}", new)
+    with pytest.raises(ValueError, match="more than one ref is called"):
+        entries(repo, ref)
+    assert entries(repo, real) == [("/m.py", (1, 1))]
+
+
+def test_replaced_and_grafted_commits_do_not_move_the_base(repo: Path) -> None:
+    old, new = commits(repo)
+    git(repo, "replace", old, new)
+    assert entries(repo, old) == [("/m.py", (1, 1))]
+    git(repo, "replace", "-d", old)
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "grafts").write_text(f"{new} {new}\n")
+    assert entries(repo, "HEAD~1") == [("/m.py", (1, 1))]

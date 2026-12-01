@@ -268,7 +268,9 @@ def test_the_stale_report_is_removed_by_the_sandbox_right_before_the_mutation_st
     calls = made[0].calls
     removal = next(i for i, c in enumerate(calls) if c[0][0] == "rm")
     inner = f"{made[0].project}/inner"
-    assert calls[removal][0][-2:] == [f"{inner}/.gauntlet-out/mutmut-results.txt", f"{inner}/mutants"]
+    assert calls[removal][0][3:] == [
+        f"{inner}/{name}" for name in (".gauntlet-out/mutmut-results.txt", "mutants", "mutmut-stats.json", "a.py.meta")
+    ]
     assert RUN_MUTMUT in calls[removal + 1][0]  # the mutation run follows at once
     assert calls[removal][1:] == ({}, 60) and calls[removal][0][:2] == ["rm", "-rf"]
 

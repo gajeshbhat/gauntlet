@@ -35,10 +35,25 @@ def cli():
 """
 
 
+FAKE_HARNESS = """
+class BadTestExecutionCommandsException(Exception): ...
+class PytestRunner:
+    def run_tests(self, **kwargs): ...
+"""
+FAKE_ISOLATION = """
+class MutantResult: ...
+class ForkRunner:
+    def submit(self, mutant, tests, *limits): ...
+"""
+
+
 def _owned(tmp_path: Path, configuration: str, *argv: str) -> subprocess.CompletedProcess[str]:
     package, project = tmp_path / "lib" / "mutmut", tmp_path / "project"
     package.mkdir(parents=True)
-    for name, text in {"__init__.py": "", "configuration.py": configuration, "__main__.py": FAKE_CLI}.items():
+    files = {"__init__.py": "", "configuration.py": configuration, "__main__.py": FAKE_CLI}
+    files |= {"runners/harness.py": FAKE_HARNESS, "workers/isolation.py": FAKE_ISOLATION}
+    for name, text in files.items():
+        (package / name).parent.mkdir(exist_ok=True)
         (package / name).write_text(text)
     for name in (".git", ".venv", ".gauntlet-out", "mutants", "src", "fixtures"):
         (project / name).mkdir(parents=True)
