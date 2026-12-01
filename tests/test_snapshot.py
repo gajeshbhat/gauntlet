@@ -88,3 +88,20 @@ def test_file_modes_are_kept(repo: Path, tmp_path: Path) -> None:
     script.chmod(0o755)
     snapshot(repo, tmp_path / "snap")
     assert (tmp_path / "snap" / "run.sh").stat().st_mode & 0o111
+
+
+@pytest.mark.parametrize("kind", ["link to a directory", "submodule"])
+def test_a_directory_git_lists_as_one_entry_is_refused_by_name(repo: Path, tmp_path: Path, kind: str) -> None:
+    """Git does not list what is inside, so the checks would never see it."""
+    if kind == "submodule":
+        git(repo, "init", "-q", "vendor")
+        (repo / "vendor" / "x.py").write_text("x = 1\n")
+        git(repo / "vendor", "add", "-A")
+        git(repo / "vendor", "commit", "-q", "-m", "x", "--no-gpg-sign")
+    else:
+        (repo / "real").mkdir()
+        (repo / "real" / "x.py").write_text("x = 1\n")
+        (repo / "vendor").symlink_to("real")
+    message = r"^vendor/? is a link to a directory or a submodule, which gauntlet does not support$"
+    with pytest.raises(ValueError, match=message):
+        snapshot(repo, tmp_path / "snap-of-it")

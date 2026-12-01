@@ -31,10 +31,10 @@ src/app/api.py:30: create has 3 branches and no mutants
 ```
 
 The second line is a planted bug no test noticed. The last is a function no bug could be planted in (here because it is
-decorated): move its logic into a plain function, or allow it in your policy after review.
+decorated): move its logic into a plain function. If that can't help, allow it in your policy after review.
 
-Exit codes: `0` passed, `1` a check failed, `2` gauntlet could not check. Each run writes `.gauntlet/EVIDENCE.md`, with
-what it checked, what it skipped and what it does not prove.
+Exit codes: `0` passed, `1` a check failed, `2` gauntlet could not check. A run that exits `0` or `1` writes
+`.gauntlet/EVIDENCE.md`: the results, what was skipped, and what they do not prove.
 
 **Your tests run on your machine, in a copy of the repo, and are not isolated.** For untrusted code, use an
 [OpenShell sandbox](docs/guide.md#isolate-project-code).
@@ -77,6 +77,8 @@ If you trust whoever edits your config, those tools on their own may be all you 
 
 ## Limits
 
+- Keep tests in a top-level `tests/` folder. Elsewhere, they are checked like code.
+- Submodules and symlinks to folders are not supported.
 - It only supports Python, and can be slow: mutation testing reruns tests for each planted bug.
 - Projects that need their own mutmut or coverage settings (forkserver, gevent, coverage plugins) may score lower or exit `2`.
 - mutmut can't plant bugs in most decorated functions, so web and command-line apps may need a `max_unmutated` budget.

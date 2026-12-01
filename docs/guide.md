@@ -14,16 +14,20 @@
 | `--only PATH[:LO-HI]` | Only check a file, `DIR/` or line range. Repeatable; adds to `--changed`. |
 | `--sandbox local\|openshell` | Where project code runs (default: the policy's choice, else `local`). |
 
-With a scope, the tests still run in full, and whole functions are checked, not single lines. A scope with nothing to
-check exits `2`. Finish with a full run.
+With a scope, the tests still run in full, and whole functions are checked, not single lines. A scope needs at least
+one function and one mutant, or the run exits `2`. Finish with a full run.
 
 ## Fix a failure
 
 - **CRAP too high:** test the function's branches, or split it. Above complexity 8, only splitting it helps.
 - **`survived [old -> new]`:** no test fails when `old` becomes `new`. Add the assertion that does.
 - **`no mutants`:** mutmut skips most decorated functions (all but a lone `@staticmethod` or `@classmethod`), code under
-  a module-level `if`, methods of nested classes, lambdas outside functions, and code outside `src`. Move the logic into
-  a plain function.
+  a module-level `if`, methods of nested classes, lambdas outside functions, some special methods (such as `__new__`),
+  and code outside `src`. Move the logic into a plain function under `src`. A plain function can have none either, if
+  mutmut finds nothing to change (a loop that only calls a method, say). Review it, then allow it with `max_unmutated`.
+- **`no mutants` in a test:** move the tests to a top-level `tests/` folder.
+- **`SyntaxError` in code that works:** gauntlet's Python may be older than the project's. Reinstall it with
+  `uv tool install --python <version>` and the URL in the README.
 
 ## Configure a project (optional)
 
@@ -47,8 +51,10 @@ Each layer is a package or a module. All of the project's code except its tests 
 ## Set your own limits
 
 Copy [`examples/policy.toml`](../examples/policy.toml), which lists every key and its default, to
-`~/.config/gauntlet/policy.toml`. Keep it where the agent can't edit it. To lock a repo's config, run `gauntlet pin .`
-and set `require_pin = true`. To stop layers from being removed, set `require_arch = true`.
+`~/.config/gauntlet/policy.toml`. Keep it where the agent can't edit it. To lock a repo's config, run `gauntlet pin .`.
+
+Two settings apply to every repo that uses the policy. With `require_pin = true`, a repo without a pinned
+`gauntlet.toml` exits `2`, so create one before pinning it. With `require_arch = true`, a repo without layers fails.
 
 ## Use it in CI
 
@@ -78,12 +84,16 @@ The sandbox can't see your files, and its only network access is the Python pack
 2. In your policy, remove `allow_unstamped` and `allow_config_excludes`, even if they are `false`. `max_exclusions` now
    defaults to 0 and only counts `# pragma: no mutate`. If your policy sets a value (`gauntlet pin` used to write 10),
    it still applies: review it. `max_unmutated` is new and defaults to 0.
-3. In `gauntlet.toml`, remove `[mutation] tool`, `layers.roots` and `layers.forbid`, then run `gauntlet pin .` again if
-   you use pins. `language = "python"` still works but isn't needed.
+3. In `gauntlet.toml`, remove `[mutation] tool`, `layers.roots` and `layers.forbid`. Use full import names for layers:
+   with `src = "src/app"`, `web` becomes `app.web`. All layers must be under one source folder; if yours aren't, move
+   them or remove `[layers]`. If `src` isn't set, its default is no longer always `.` (see above).
+   `language = "python"` still works but isn't needed. If you use pins, run `gauntlet pin .` again.
 4. Replace `check`, `stamp`, `init`, `spec`, `diagram` and the single-check commands with `gauntlet run`. Reports are
    always written to `.gauntlet/`, so remove `--artifacts`, `--source`, `--out`, `--json`, `--report` and `--feature`.
 5. Expect new failures: repo coverage exclusions and `pragma: no cover` no longer count, indirect imports do, source
    must be UTF-8, and some complexity scores changed. There is no Cosmic Ray and no language plugins.
+6. If you use the Claude Code plugin, update the `gauntlet` marketplace and plugin, then restart Claude Code. The old
+   skill uses commands that no longer exist.
 
 To run tests and checks in separate CI jobs, or use your own toolchain, stay on v0.2. Its saved-result checks can be
 fooled, so don't rely on them as a security control.

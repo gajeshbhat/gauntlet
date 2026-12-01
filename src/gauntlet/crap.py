@@ -64,12 +64,23 @@ def function_findings(source: str, hits: dict[int, int] | None) -> list[Finding]
     return [_finding(fn, hits) for fn in units(source)]
 
 
-def _measure(root: Path, rel: str, hits: dict[int, int] | None, scope: Scope, max_bytes: int) -> list[Finding]:
+def _units_of(root: Path, rel: str, max_bytes: int = MAX_SOURCE_BYTES) -> list[Unit]:
     text = read_text(inside(root, rel), max_bytes)
     try:
-        functions = units(text)
+        return units(text)
     except GauntletError as e:
         raise GauntletError(f"cannot analyse {rel}: {e}") from None
+
+
+def parse_all(root: Path) -> None:
+    """Raise for the first source file outside the tests that cannot be analysed."""
+    for rel in source_files(root):
+        if not is_test(rel):
+            _units_of(root, rel)
+
+
+def _measure(root: Path, rel: str, hits: dict[int, int] | None, scope: Scope, max_bytes: int) -> list[Finding]:
+    functions = _units_of(root, rel, max_bytes)
     return [_finding(fn, hits) for fn in functions if scope.overlaps(rel, fn.line, fn.end)]
 
 

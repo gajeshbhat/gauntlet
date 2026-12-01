@@ -28,7 +28,7 @@ SANDBOXES = ("local", "openshell")
 class Policy:
     crap_ceiling: int = 8  # repo crap.max may be lower, never higher
     mutation_floor: int = 90  # repo mutation.min_score may be higher, never lower
-    max_exclusions: int = 0  # budget of single-line `# pragma: no mutate` comments in scope
+    max_exclusions: int = 0  # budget of single-line `no mutate` pragmas in the files in scope
     max_unmutated: int = 0  # budget of branching functions in scope that mutmut can put no mutant in
     require_pin: bool = False  # refuse a gauntlet.toml that was never pinned
     require_arch: bool = False  # a gauntlet.toml without [layers] fails the run instead of skipping the check
@@ -69,12 +69,16 @@ def load(path: Path | None, missing_ok: bool = False) -> Policy:
         path, missing_ok = default_path(), True
     if missing_ok and not path.exists():
         return Policy()
-    return _checked(path, tomllib.loads(path.read_text()))
+    return _checked(path, tomllib.loads(path.read_text(encoding="utf-8")))
+
+
+def _toml(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)  # TOML has no surrogate-pair escapes
 
 
 def dump(p: Policy) -> str:
-    lines = [f"{f.name} = {json.dumps(getattr(p, f.name))}" for f in fields(p) if f.name != "pins"]  # tuples as lists
-    pins = [f"{json.dumps(k)} = {json.dumps(v)}" for k, v in sorted(p.pins.items())]
+    lines = [f"{f.name} = {_toml(getattr(p, f.name))}" for f in fields(p) if f.name != "pins"]  # tuples as lists
+    pins = [f"{_toml(k)} = {_toml(v)}" for k, v in sorted(p.pins.items())]
     return "\n".join([*lines, "", "[pins]", *pins]) + "\n"
 
 
@@ -103,6 +107,11 @@ def _key(config: Path) -> str:
     return str(config.parent.resolve() / config.name)
 
 
+def _no_link(config: Path) -> None:
+    if config.is_symlink():
+        raise GauntletError(f"{config} is a symlink; pin a regular file")
+
+
 def check_pin(p: Policy, config: Path) -> None:
     pinned = p.pins.get(_key(config))
     if not config.exists():
@@ -113,14 +122,16 @@ def check_pin(p: Policy, config: Path) -> None:
         if p.require_pin:
             raise GauntletError(f"{config} is not pinned; review it, then run `gauntlet pin`")
         return
+    _no_link(config)
     if pinned != _hash(config):
         raise GauntletError(f"{config} changed since it was pinned; review the change, then run `gauntlet pin`")
 
 
 def pin(p: Policy, config: Path, path: Path) -> Policy:
+    _no_link(config)
     pinned = replace(p, pins={**p.pins, _key(config): _hash(config)})
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(dump(pinned))
+    tmp.write_text(dump(pinned), encoding="utf-8")
     tmp.replace(path)
     return pinned

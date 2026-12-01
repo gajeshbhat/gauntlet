@@ -21,6 +21,10 @@ GIT_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_ATTR_NOSYSTEM": "1",
+    # A partial clone fetches missing objects by running a program its own configuration names: never fetch, and
+    # (for a git too old to know the first) allow no transport.
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_ALLOW_PROTOCOL": "",
 }
 
 
@@ -57,8 +61,16 @@ def listed(source: Path) -> list[str]:
     return sorted({n.decode() for n in raw.split(b"\0") if n})
 
 
+TEST_LIKE = re.compile(r"(^|/)(tests?/|conftest\.py$|test_[^/]*\.py$|[^/]*_test\.py$)")
+
+
 def is_test(name: str) -> bool:
     return TESTS.search(name) is not None
+
+
+def looks_like_test(name: str) -> bool:
+    """Whether pytest would probably collect it. Never a reason to check it less: anyone can pick a name."""
+    return TEST_LIKE.search(name) is not None
 
 
 def source_files(source: Path) -> list[str]:

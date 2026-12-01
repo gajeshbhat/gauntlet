@@ -66,9 +66,12 @@ def test_no_comment_hides_a_function(comment: str) -> None:
     assert [u.name for u in units(f"{comment}\ndef f():\n    {comment}\n    return 1\n")] == ["f"]
 
 
-@pytest.mark.parametrize(("source", "error"), [("def f(:\n", "SyntaxError"), ("x = '\0'\n", "SyntaxError|ValueError")])
+@pytest.mark.parametrize(
+    ("source", "error"),
+    [("def f(:\n", "SyntaxError"), ("x = '\0'\n", "SyntaxError|ValueError"), ("x = '\ud800'\n", "UnicodeEncodeError$")],
+)
 def test_source_python_cannot_parse_is_an_error(source: str, error: str) -> None:
-    with pytest.raises(ValueError, match=f"^({error})$"):
+    with pytest.raises(ValueError, match=f"^({error})"):
         units(source)
 
 

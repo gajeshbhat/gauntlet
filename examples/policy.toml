@@ -4,8 +4,8 @@ crap_ceiling = 8            # a function's CRAP score (complexity^2 x (1-coverag
 mutation_floor = 90         # minimum mutation score, percent
 max_exclusions = 0          # budget of single-line `# pragma: no mutate` comments (block and start/end: never)
 max_unmutated = 0           # budget of branching functions mutmut puts no mutant in (decorated ones, for example)
-require_pin = false         # refuse a gauntlet.toml you have not pinned with `gauntlet pin`
-require_arch = false        # a gauntlet.toml without [layers] fails the run instead of skipping the layer check
+require_pin = false         # every repo needs a gauntlet.toml pinned with `gauntlet pin`; without one, a run exits 2
+require_arch = false        # a repo without [layers], or without a gauntlet.toml, fails instead of skipping that check
 
 # Where project code runs for `run`: "local" (this machine, in a private copy of the repo) or "openshell"
 # (an isolated OpenShell sandbox; needs `gauntlet[openshell]` and a gateway). `--sandbox` overrides it per run.

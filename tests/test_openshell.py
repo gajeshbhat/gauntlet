@@ -230,3 +230,18 @@ def test_a_missing_sdk_says_how_to_install_it(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(openshell, "import_module", gone)
     with pytest.raises(GauntletError, match=r"openshell SDK is not installed.*gauntlet\[openshell\]"):
         openshell.gateway("n", "img")
+
+
+@pytest.mark.parametrize("broken", ["exec", "__exit__"])
+def test_an_sdk_error_once_the_sandbox_runs_is_a_clean_error(
+    world: World, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    box, _, _ = world
+    box.ensure()
+
+    def lost(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("stream ended")
+
+    monkeypatch.setattr(FakeBox, broken, lost)
+    with pytest.raises(GauntletError, match="^the OpenShell sandbox failed: stream ended$"):
+        box.exec(["true"]) if broken == "exec" else box.remove()

@@ -1,3 +1,5 @@
+import contextlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -127,3 +129,50 @@ def test_lines_are_counted_the_way_python_counts_them(char: str) -> None:
     """str.splitlines() also splits at these: the changed line would get a number further down, out of its function."""
     before = f"# {char * 5}\ndef f():\n    return 1\n"
     assert spans(before, before.replace("1", "2")) == [(3, 3)]
+
+
+def test_git_never_fetches_a_missing_object_with_a_program_the_repo_names(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """A partial clone fetches missing objects on demand, through whatever `uploadpack` its configuration names."""
+    outside = tmp_path_factory.mktemp("outside")
+    marker, script = outside / "ran", outside / "up.sh"
+    script.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    script.chmod(0o755)
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD:pkg/a.py"], capture_output=True, text=True, check=True
+    )
+    name = blob.stdout.strip()
+    (repo / ".git" / "objects" / name[:2] / name[2:]).unlink()
+    for key, value in {
+        "core.repositoryformatversion": "1", "extensions.partialClone": "origin", "remote.origin.promisor": "true",
+        "remote.origin.url": str(repo), "remote.origin.uploadpack": str(script),
+    }.items():  # fmt: skip
+        git(repo, "config", key, value)
+    with contextlib.suppress(ValueError):
+        entries(repo, "HEAD")
+    assert not marker.exists()
+
+
+def test_a_project_below_the_top_of_the_repository_is_compared_with_itself(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+    for rel, text in {"src/a.py": "new\n", "sub/src/a.py": "old\n", "sub/src/b.py": "same\n"}.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "x", "--no-gpg-sign")
+    (tmp_path / "sub" / "src" / "a.py").write_text("new\n")  # what the file of that name at the top holds
+    assert entries(tmp_path / "sub", "HEAD") == [("src/a.py", (1, 1))]
+
+
+def test_tests_are_not_compared_so_their_encoding_does_not_matter(repo: Path) -> None:
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_old.py").write_bytes(b"# coding: latin-1\nx = '\xe9'\n")
+    assert entries(repo, "HEAD") == []
+
+
+def test_an_unchanged_byte_order_mark_is_no_change(repo: Path) -> None:
+    (repo / "bom.py").write_bytes(b"\xef\xbb\xbfx = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "bom", "--no-gpg-sign")
+    assert entries(repo, "HEAD") == []

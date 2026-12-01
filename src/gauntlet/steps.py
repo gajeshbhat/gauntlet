@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm"  # for an OpenShell sandbox
 DESELECTED = "deselected "  # how RUN_MUTMUT reports, on stderr, the tests it left out
+LEFT_OUT = "left-out-tests.txt"  # those lines, kept for the evidence report
 COVERAGE = "coverage.json"
 MUTATION = "mutmut-results.txt"
 ARTIFACTS = (COVERAGE, MUTATION)  # every file the checks read

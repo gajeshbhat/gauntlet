@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from importlib.metadata import version
 from pathlib import Path
@@ -16,7 +17,7 @@ from gauntlet.openshell import OpenShellSandbox
 from gauntlet.policy import Policy
 from gauntlet.provenance import fingerprint
 from gauntlet.sandbox import ExecResult, LocalSandbox
-from gauntlet.steps import IMAGE
+from gauntlet.steps import IMAGE, RUN_MUTMUT
 
 WritePolicy = Callable[[str], Path]
 
@@ -70,6 +71,8 @@ def test_usage_and_version(capsys: Out) -> None:
         (TypeError("bad"), "gauntlet: malformed input: bad\n"),
         (KeyError("files"), "gauntlet: malformed input, missing 'files'\n"),
         (OSError("disk"), "gauntlet: disk\n"),
+        (RuntimeError("odd"), "gauntlet: unexpected RuntimeError: odd\n"),
+        (RecursionError("deep"), "gauntlet: unexpected RecursionError: deep\n"),
     ],
 )
 def test_errors_are_prefixed_and_exit_2(
@@ -228,7 +231,14 @@ def test_the_evidence_binds_the_results_to_the_source_the_config_and_the_command
     assert f"```\ngauntlet run {root}\n```" in text
     assert fingerprint(root) == before  # the folder ignores itself: a run never makes the next one stale
     names = sorted(p.name for p in (root / ".gauntlet").iterdir())
-    assert names == [".gitignore", "EVIDENCE.md", "coverage.json", "mutmut-results.txt", "results.json"]
+    assert names == [
+        ".gitignore",
+        "EVIDENCE.md",
+        "coverage.json",
+        "left-out-tests.txt",
+        "mutmut-results.txt",
+        "results.json",
+    ]
 
 
 def test_run_never_reads_an_old_report(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -421,3 +431,27 @@ def test_changed_needs_a_commit_and_a_change(root: Path, capsys: Out) -> None:
     assert "--changed: 'nope' is not a commit" in capsys.readouterr().err
     assert main(["run", str(root), "--changed"]) == 2
     assert capsys.readouterr().err == "gauntlet: nothing to check: no source file differs from HEAD\n"
+
+
+def test_source_gauntlet_cannot_parse_stops_the_run_before_the_tests(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: Out
+) -> None:
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", broken_sandbox)  # would say so if it were reached
+    write(root, {"newer.py": "x = 1\ndef f(:\n"})
+    assert main(["run", str(root)]) == 2
+    python = f"{sys.version_info.major}.{sys.version_info.minor}"
+    why = f"cannot analyse newer.py: SyntaxError on line 2 (gauntlet itself runs on Python {python})"
+    assert capsys.readouterr().err.endswith(f"gauntlet: {why}\n")
+
+
+def test_tests_left_out_of_the_mutation_run_are_in_the_evidence(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def deselect(argv: Sequence[str], done: ExecResult) -> ExecResult:
+        return ExecResult(0, "", "deselected tests/test_a.py::test_x\n") if RUN_MUTMUT in argv else done
+
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", answering(deselect))
+    assert main(["run", str(root)]) == 0
+    text = (root / ".gauntlet" / "EVIDENCE.md").read_text()
+    assert "## Left out of mutation testing\n\n- deselected tests/test_a.py::test_x\n" in text
+    monkeypatch.setattr(cli, "MAKE_SANDBOX", sandbox_factory())
+    assert main(["run", str(root)]) == 0
+    assert "Left out" not in (root / ".gauntlet" / "EVIDENCE.md").read_text()

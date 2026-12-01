@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from gauntlet.errors import GauntletError
+from gauntlet.provenance import looks_like_test
 from gauntlet.results import Mutation
 from gauntlet.safefs import MAX_SOURCE_BYTES, inside, read_text
 from gauntlet.scope import Scope
@@ -84,11 +85,14 @@ def _rows(text: str) -> list[Row]:
     return rows
 
 
-def _in_scope(where: Where | None, caught: bool, scope: Scope) -> bool:
-    """A mutant nobody can place is judged only when it survived: it can lower a scoped score, never raise it."""
+def _counts(where: Where | None, caught: bool, scope: Scope) -> bool:
+    """Whether a mutant is judged. Some are only judged when they survived: they can lower a score, never raise it.
+
+    Those are, under a scope, the ones nobody can place, and always the ones in a test next to the code: a changed test
+    fails by itself, which says nothing about the code. It still counts for what it hides."""
     if where is None:
         return not (scope.entries and caught)
-    return scope.overlaps(*where)
+    return scope.overlaps(*where) and not (caught and looks_like_test(where[0]))
 
 
 def _finding(row: Row, where: Where | None) -> str:
@@ -98,7 +102,7 @@ def _finding(row: Row, where: Where | None) -> str:
 
 
 def check(text: str, where: Mapping[str, Where], scope: Scope) -> Mutation:
-    seen = [r for r in _rows(text) if _in_scope(_place(r[0], where), r[1] in CAUGHT, scope)]
+    seen = [r for r in _rows(text) if _counts(_place(r[0], where), r[1] in CAUGHT, scope)]
     if not seen:
         raise GauntletError("no mutants in scope: it touches no code mutmut changed")
     survivors = [_finding(r, _place(r[0], where)) for r in seen if r[1] not in CAUGHT]
@@ -112,15 +116,17 @@ def _proven(unit: Unit, every: list[Unit], mutated: set[tuple[int, int]]) -> boo
     return all(u.mutable for u in around) and any((u.line, u.end) in mutated for u in around)
 
 
+def _unproven(rel: str, text: str, mutated: set[tuple[int, int]], scope: Scope) -> list[str]:
+    every = units(text)
+    return [
+        f"{rel}:{u.line}: {u.name} has {u.complexity - 1} branch{'es' if u.complexity > 2 else ''} and no mutants"
+        for u in every
+        if u.complexity > 1 and scope.overlaps(rel, u.line, u.end) and not _proven(u, every, mutated)
+    ]
+
+
 def unmutated(text: str, where: Mapping[str, Where], root: Path, files: Iterable[str], scope: Scope) -> list[str]:
     """The functions in scope that branch, in `files`, and that no mutant is in: the score says nothing about them."""
-    hit = {place for name, _, _ in _rows(text) if (place := _place(name, where))}
-    out: list[str] = []
-    for rel in files:
-        every = units(_read(root, rel))
-        mutated = {(lo, hi) for path, lo, hi in hit if path == rel}
-        for u in every:
-            if u.complexity > 1 and scope.overlaps(rel, u.line, u.end) and not _proven(u, every, mutated):
-                branches = f"{u.complexity - 1} branch{'es' if u.complexity > 2 else ''}"
-                out.append(f"{rel}:{u.line}: {u.name} has {branches} and no mutants")
-    return out
+    hit = {_place(name, where) for name, _, _ in _rows(text)} - {None}
+    spans = {rel: {(w[1], w[2]) for w in hit if w and w[0] == rel} for rel in files}
+    return [line for rel, mutated in spans.items() for line in _unproven(rel, _read(root, rel), mutated, scope)]

@@ -27,6 +27,8 @@ def snapshot(source: Path, dest: Path, max_bytes: int = MAX_BYTES, max_files: in
         if not (source / name).exists():  # tracked but deleted in the working tree
             continue
         src = inside(source, name)  # resolves symlinks; refuses any that leave the repo
+        if src.is_dir():  # git does not list what is inside, so copied code would run without being checked
+            raise GauntletError(f"{name} is a link to a directory or a submodule, which gauntlet does not support")
         total += src.stat().st_size
         if total > max_bytes:
             raise GauntletError(f"{source} is over the {max_bytes} byte limit")

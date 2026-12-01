@@ -90,7 +90,10 @@ class OpenShellSandbox:
     def _call(
         self, argv: Sequence[str], env: Mapping[str, str], timeout: int, workdir: str, stdin: bytes | None = None
     ) -> ExecResult:
-        done = self._box.exec(list(argv), env=env, workdir=workdir, stdin=stdin, timeout_seconds=timeout)
+        try:
+            done = self._box.exec(list(argv), env=env, workdir=workdir, stdin=stdin, timeout_seconds=timeout)
+        except Exception as e:  # the SDK raises its own and gRPC's errors
+            raise GauntletError(f"the OpenShell sandbox failed: {e}") from None
         return ExecResult(done.exit_code, done.stdout, done.stderr)
 
     def _run(self, argv: Sequence[str], stdin: bytes | None = None) -> str:
@@ -128,4 +131,7 @@ class OpenShellSandbox:
     def remove(self) -> None:
         if self._cm is not None:
             cm, self._cm = self._cm, None
-            cm.__exit__(None, None, None)
+            try:
+                cm.__exit__(None, None, None)
+            except Exception as e:
+                raise GauntletError(f"the OpenShell sandbox failed: {e}") from None

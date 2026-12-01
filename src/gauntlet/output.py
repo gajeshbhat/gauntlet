@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from gauntlet.errors import GauntletError
-from gauntlet.steps import ARTIFACTS
+from gauntlet.steps import ARTIFACTS, LEFT_OUT
 
 FOLDER = ".gauntlet"
 EVIDENCE = "EVIDENCE.md"
@@ -21,7 +21,7 @@ def _folder(root: Path) -> Path:
 
 def clear(root: Path) -> None:
     """Remove the last run's files, and nothing else in the folder."""
-    for name in (EVIDENCE, RESULTS, *ARTIFACTS):
+    for name in (EVIDENCE, RESULTS, LEFT_OUT, *ARTIFACTS):
         (_folder(root) / name).unlink(missing_ok=True)
 
 

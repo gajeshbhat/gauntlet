@@ -17,7 +17,7 @@ from gauntlet.provenance import fingerprint
 from gauntlet.results import GateResult
 from gauntlet.sandbox import LocalSandbox, Sandbox
 from gauntlet.scope import Scope, parse
-from gauntlet.steps import COVERAGE, IMAGE, MUTATION
+from gauntlet.steps import COVERAGE, IMAGE, LEFT_OUT, MUTATION
 
 
 @dataclass(frozen=True)
@@ -156,7 +156,7 @@ def _config_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else "none (no gauntlet.toml: defaults)"
 
 
-def _evidence(run: Run, args: argparse.Namespace, results: list[GateResult], source: str) -> str:
+def _evidence(run: Run, args: argparse.Namespace, results: list[GateResult], source: str, left_out: str) -> str:
     only = [f"--only {item}" for item in args.only]
     since = [f"--changed {args.changed}"] if args.changed else []
     return report.render(
@@ -167,6 +167,7 @@ def _evidence(run: Run, args: argparse.Namespace, results: list[GateResult], sou
         policy=run.policy,
         created=datetime.now(UTC).isoformat(timespec="seconds"),
         command=" ".join([f"gauntlet run {args.root}", *only, *since]),
+        left_out=left_out.splitlines(),
     )
 
 
@@ -181,10 +182,11 @@ def _run(args: argparse.Namespace) -> int:
     output.clear(args.root)  # a run that stops early must not leave an older run's report to be mistaken for its own
     before = fingerprint(args.root)
     run = _build(args)
+    crap.parse_all(run.root)  # now, not after an hour of mutation testing
     _announce(run)
     produced = runner.produce(run.root, run.cfg, lambda project: MAKE_SANDBOX(project, run.policy), run.scope)
     results = _judge(run, produced)
-    evidence = _evidence(run, args, results, before)
+    evidence = _evidence(run, args, results, before, produced[LEFT_OUT].decode())
     if fingerprint(args.root) != before:  # after everything that read the source, the checks included
         raise GauntletError("source changed while the gauntlet ran; rerun it")
     _print(results)
@@ -217,4 +219,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"gauntlet: malformed input, missing {e}", file=sys.stderr)
     except (ValueError, TypeError) as e:  # a report the reader cannot parse (json.JSONDecodeError is a ValueError)
         print(f"gauntlet: malformed input: {e}", file=sys.stderr)
+    except Exception as e:  # never exit 1 for it: that says a check failed
+        print(f"gauntlet: unexpected {type(e).__name__}: {e}", file=sys.stderr)
     return 2

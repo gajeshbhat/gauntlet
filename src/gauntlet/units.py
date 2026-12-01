@@ -5,6 +5,7 @@ unit of its own.
 """
 
 import ast
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -26,7 +27,12 @@ class Unit:
 def parse(text: str) -> ast.Module:
     try:
         return ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
+    except SyntaxError as e:
+        python = f"{sys.version_info.major}.{sys.version_info.minor}"
+        raise GauntletError(
+            f"SyntaxError on line {e.lineno or '?'} (gauntlet itself runs on Python {python})"
+        ) from None
+    except (ValueError, RecursionError, MemoryError) as e:
         raise GauntletError(type(e).__name__) from None
 
 

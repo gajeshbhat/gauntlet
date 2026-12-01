@@ -111,7 +111,7 @@ def test_of_two_functions_with_one_name_the_last_one_has_the_mutants(tmp_path: P
 
 
 def test_source_python_cannot_parse_and_paths_outside_are_errors(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="^SyntaxError$"):
+    with pytest.raises(ValueError, match="^SyntaxError on line 1 "):
         places(tmp_path, [write(tmp_path, "bad.py", "def f(:\n")])
     with pytest.raises(ValueError, match="escapes the project root"):
         places(tmp_path, ["../x.py"])
@@ -199,3 +199,21 @@ def test_every_file_is_looked_at_even_one_mutmut_was_not_given(tmp_path: Path) -
     where = places(tmp_path, [mutated])
     found = unmutated("a.x_f__mutmut_1: killed\n", where, tmp_path, [mutated, other], Scope())
     assert found == ["other.py:1: f has 1 branch and no mutants"]
+
+
+# ---- tests next to the code
+@pytest.mark.parametrize(
+    "rel", ["test_m.py", "src/app/m_test.py", "src/app/tests/m.py", "src/test/m.py", "src/app/conftest.py"]
+)
+def test_a_caught_mutant_in_a_test_never_raises_the_score_but_a_survivor_lowers_it(rel: str) -> None:
+    where = {**WHERE, "t.x_test_a": (rel, 1, 2)}
+    code = "m.x_f__mutmut_1: killed\nm.x_f__mutmut_2: survived\n"
+    assert check(f"{code}t.x_test_a__mutmut_1: killed\n", where, Scope()).pct == 50.0
+    assert check(f"{code}t.x_test_a__mutmut_1: survived\n", where, Scope()).total == 3
+    with pytest.raises(ValueError, match="^no mutants in scope"):
+        check("t.x_test_a__mutmut_1: killed\n", where, Scope())
+
+
+def test_a_name_that_only_contains_test_is_ordinary_code() -> None:
+    where = {"m.x_f": ("src/contest/testing_latest.py", 1, 2)}
+    assert check("m.x_f__mutmut_1: killed\n", where, Scope()).pct == 100.0

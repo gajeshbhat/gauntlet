@@ -19,7 +19,8 @@ or loosen `gauntlet.toml` to make a check pass. Those are the user's decisions.
 - `CRAP`: test the branches, or split the function.
 - `survived [old -> new]`: no test fails when `old` becomes `new`. Add the assertion that does.
 - `no mutants`: mutmut can't change that code (it's decorated, for example). Move its logic into a plain function that
-  the tests check. If that isn't practical, ask the user about `max_unmutated`.
+  the tests check. If it's already a plain function, or that isn't practical, ask the user about `max_unmutated`. If
+  it's a test, move the tests to a top-level `tests/` folder.
 - Fix the cause. Never add `# pragma: no mutate`, delete or skip tests, or change how the tests run to raise a score.
 - Show gauntlet's output as is, along with what `.gauntlet/EVIDENCE.md` says was skipped or not proven. A pass doesn't
   replace code review.

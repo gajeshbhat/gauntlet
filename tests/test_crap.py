@@ -149,7 +149,7 @@ def test_oversized_source_is_rejected(tmp_path: Path) -> None:
 
 
 def test_source_python_cannot_parse_is_an_error_not_a_file_without_functions(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"^cannot analyse mod\.py: SyntaxError$"):
+    with pytest.raises(ValueError, match=r"^cannot analyse mod\.py: SyntaxError on line 1 \(.*\)$"):
         check(project(tmp_path, "def f(:\n"), {"mod.py": {1: 1}}, 8, Scope())
 
 

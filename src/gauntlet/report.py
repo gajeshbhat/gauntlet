@@ -28,6 +28,7 @@ def render(
     policy: Policy,
     created: str,
     command: str,
+    left_out: Sequence[str] = (),
 ) -> str:
     overall = "PASS" if all(r.ok for r in results) else "FAIL"
     lines = [
@@ -52,5 +53,7 @@ def render(
     for r in results:
         if r.findings:
             lines += ["", f"### {r.gate}", "", *[f"- `{f}`" for f in r.findings]]
+    if left_out:
+        lines += ["", "## Left out of mutation testing", "", *[f"- {test}" for test in left_out]]
     lines += ["", "## What this does not prove", "", *LIMITS, "", "## Reproduce", "", "```", command, "```", ""]
     return "\n".join(lines)

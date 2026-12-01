@@ -24,6 +24,7 @@ from gauntlet.provenance import is_test, source_files
 from gauntlet.safefs import MAX_SOURCE_BYTES, inside, read_text
 
 INIT = "__init__.py"
+UNREAD = "__init__"  # `import __init__` is the file at the top of the import path, which is not in the copy
 
 
 @dataclass(frozen=True)
@@ -40,19 +41,33 @@ def import_base(root: Path, src: str) -> Path:
     return base
 
 
+def _name(rel: str, prefix: str) -> str:
+    """The module a file is, imported from `prefix` if it is below it, else from the project root; "" if from neither.
+
+    Tests can import both. The `__init__.py` at either place is no module: see UNREAD."""
+    parts = PurePosixPath(rel.removeprefix(prefix)).with_suffix("").parts
+    parts = parts[:-1] if parts[-1] == "__init__" else parts
+    return ".".join(parts) if all(part.isidentifier() for part in parts) else ""
+
+
 def _modules(names: Iterable[str], prefix: str) -> dict[str, str]:
-    """The source file of every module below `prefix`; a name that cannot be imported is left out."""
+    """The source file of every module of the project outside its tests."""
     found: dict[str, str] = {}
     for rel in names:
-        parts = PurePosixPath(rel.removeprefix(prefix)).with_suffix("").parts
-        parts = parts[:-1] if parts[-1] == "__init__" else parts
-        if not rel.startswith(prefix) or not parts or not all(p.isidentifier() for p in parts):
-            continue
-        module = ".".join(parts)
+        module = "" if is_test(rel) else _name(rel, prefix)
         if module in found:
             raise GauntletError(f"two sources for the module {module}: rename one")
-        found[module] = rel
+        if module:
+            found[module] = rel
     return found
+
+
+def _refuse_shared_names(modules: dict[str, str], unread: set[str], prefix: str) -> None:
+    """Which of two things with one name an import means depends on the import path, so neither may go unseen."""
+    inside_src = {m.partition(".")[0] for m, rel in modules.items() if rel.startswith(prefix)}
+    beside_src = {m.partition(".")[0] for m, rel in modules.items() if not rel.startswith(prefix)}
+    for name in sorted((inside_src & beside_src) | (unread & (inside_src | beside_src))):
+        raise GauntletError(f"two sources for the module {name}: rename one")
 
 
 def _packages(modules: dict[str, str]) -> set[str]:
@@ -89,7 +104,7 @@ class _Finder(AbstractPackageFinder):
 
 
 def _graph(base: Path, unread: set[str], layers: tuple[str, ...]) -> grimp.ImportGraph:
-    """The imports of every package in `base`. `unread` are the top-level names of code that is not in it."""
+    """The imports of every package in `base`. `unread` are the top-level names of the code that is not in it."""
     packages = sorted(p.name for p in base.iterdir())
     if not packages:
         raise GauntletError("there is no source under src")
@@ -98,9 +113,9 @@ def _graph(base: Path, unread: set[str], layers: tuple[str, ...]) -> grimp.Impor
     missing = [layer for layer in layers if layer not in built.modules or built.is_module_squashed(layer)]
     if missing:
         raise GauntletError(f"no such module: {', '.join(missing)}")
-    imported = sorted((unread & built.modules) - set(packages))
+    imported = sorted(unread & built.modules)
     if imported:
-        raise GauntletError(f"the code imports the tests, which are not checked: {', '.join(imported)}")
+        raise GauntletError(f"the code imports what is not checked: {', '.join(imported)}")
     return built
 
 
@@ -121,8 +136,9 @@ def check(root: Path, src: str, layers: tuple[str, ...]) -> ArchResult:
     start = import_base(root, src).relative_to(root.resolve()).as_posix()
     prefix = "" if start == "." else f"{start}/"
     names = source_files(root)
-    modules = _modules((n for n in names if not is_test(n)), prefix)
-    unread = {m.partition(".")[0] for m in _modules((n for n in names if is_test(n)), prefix)}
+    modules = _modules(names, prefix)
+    unread = {UNREAD, *(PurePosixPath(n).parts[0].removesuffix(".py") for n in names if is_test(n))}
+    _refuse_shared_names(modules, unread, prefix)
     with tempfile.TemporaryDirectory(prefix="gauntlet-layers-") as tmp:
         _copy(root, modules, Path(tmp))
         try:

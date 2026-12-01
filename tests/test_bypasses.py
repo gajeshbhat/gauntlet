@@ -134,6 +134,17 @@ def test_test_like_source_is_still_mutated(gauntlet: Gauntlet, home: str) -> Non
     assert "mutation score 9.1% < 90%" in output
 
 
+@pytest.mark.parametrize("home", ["tests/test_app.py", "src/app/test_app.py", "src/app/tests/test_app.py"])
+def test_tests_next_to_the_code_do_not_raise_the_score(gauntlet: Gauntlet, home: str) -> None:
+    padding = "".join(f"\n\ndef test_{n}():\n    assert add({n}, 1) == {n + 1}\n" for n in range(40))
+    code, output = gauntlet({"tests/test_app.py": None, home: WEAK + padding})
+    assert code == 1, output
+    score = re.search(r"mutation score ([\d.]+)% < 90%", output)
+    assert score and float(score[1]) <= 9.1, (
+        output
+    )  # 1 of 11 in tests/; elsewhere, what survives in the tests lowers it
+
+
 def test_old_mutation_cache_never_scores_this_run(gauntlet: Gauntlet, tmp_path: Path) -> None:
     """mutmut reuses the verdicts in mutants/*.meta: real ones, from when the tests were still strong."""
     donor = tmp_path / "donor"

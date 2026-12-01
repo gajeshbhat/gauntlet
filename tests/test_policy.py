@@ -218,7 +218,7 @@ def test_a_pinned_config_replaced_by_a_symlink_is_refused(tmp_path: Path) -> Non
     other.write_text('src = "decoy"\n')
     config.unlink()
     config.symlink_to(other)
-    with pytest.raises(ValueError, match="changed since it was pinned"):
+    with pytest.raises(ValueError, match="is a symlink"):
         policy.check_pin(pinned, config)
 
 
@@ -236,3 +236,24 @@ def test_a_missing_config_is_refused_only_when_it_was_pinned_or_a_pin_is_require
 def test_the_switches_that_weakened_the_gates_are_gone(write_policy: Callable[[str], Path], key: str) -> None:
     with pytest.raises(ValueError, match=rf"unknown key\(s\) {key}"):
         policy.load(write_policy(f"{key} = false\n"))
+
+
+def test_a_pin_survives_any_character_in_the_path(tmp_path: Path) -> None:
+    folder = tmp_path / "emoji😀é"
+    folder.mkdir()
+    config = make_config(folder)
+    path = tmp_path / "policy.toml"
+    policy.pin(policy.Policy(), config, path)
+    policy.check_pin(policy.load(path), config)
+    assert list(policy.load(path).pins) == [str(config.resolve())]
+
+
+def test_a_pinned_config_may_not_be_a_link_even_to_the_same_text(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    pinned = policy.pin(policy.Policy(), config, tmp_path / "policy.toml")
+    config.rename(tmp_path / "other.toml")
+    config.symlink_to(tmp_path / "other.toml")
+    with pytest.raises(ValueError, match=r"gauntlet\.toml is a symlink"):
+        policy.check_pin(pinned, config)
+    with pytest.raises(ValueError, match=r"gauntlet\.toml is a symlink"):
+        policy.pin(pinned, config, tmp_path / "policy.toml")

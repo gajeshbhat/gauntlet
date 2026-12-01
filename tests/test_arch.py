@@ -100,13 +100,69 @@ def test_two_files_for_one_module_are_an_error(tmp_path: Path, other: str) -> No
         check(tmp_path, ".", ("app.domain",))
 
 
-def test_tests_are_not_read_so_importing_them_is_an_error(tmp_path: Path) -> None:
-    tree(tmp_path, {"tests/data/broken.py": "def (\n", "conftest.py": "import app.web\n", "not-a-name/x.py": "def (\n"})
-    assert violations(tmp_path, {}) == []
-    with pytest.raises(
-        ValueError, match="cannot check the layers: .*imports the tests, which are not checked: conftest$"
-    ):
-        violations(tmp_path, {"app/domain/m.py": "import conftest\n"})
+SRC = {f"src/{name}": text for name, text in EMPTY.items()}
+
+
+@pytest.mark.parametrize(
+    ("imported", "files"),
+    [
+        ("conftest", {"conftest.py": "import app.web\n"}),
+        ("tests", {"tests/helper.py": "import app.web\n"}),
+        ("test", {"test/__init__.py": "import app.web\n"}),
+    ],
+)
+@pytest.mark.parametrize("src", [".", "src"])
+def test_tests_are_not_read_so_importing_them_is_an_error(
+    tmp_path: Path, src: str, imported: str, files: dict[str, str]
+) -> None:
+    module = "app/domain/m.py" if src == "." else "src/app/domain/m.py"
+    broken = {
+        "tests/data/broken.py": "def (\n",
+        "tests/a.py": "",
+        "tests/a/__init__.py": "",
+        "not-a-name/x.py": "def (\n",
+    }
+    tree(tmp_path, {**(EMPTY if src == "." else SRC), **broken, **files, module: ""})
+    assert check(tmp_path, src, LAYERS).violations == []
+    (tmp_path / module).write_text(f"import {imported}\n")
+    why = f"the code imports what is not checked: {imported}$"
+    with pytest.raises(ValueError, match=f"^cannot check the layers: {why}"):
+        check(tmp_path, src, LAYERS)
+
+
+@pytest.mark.parametrize(("ours", "theirs"), [("tests.py", "tests/x.py"), ("conftest/__init__.py", "conftest.py")])
+def test_code_and_tests_with_one_name_are_an_error(tmp_path: Path, ours: str, theirs: str) -> None:
+    name = theirs.partition("/")[0].removesuffix(".py")
+    with pytest.raises(ValueError, match=f"^two sources for the module {name}: rename one$"):
+        violations(tmp_path, {ours: "", theirs: "import app.web\n"})
+
+
+@pytest.mark.parametrize("helper", ["helper.py", "helper/__init__.py"])
+def test_code_next_to_src_is_followed_too(tmp_path: Path, helper: str) -> None:
+    tree(tmp_path, {**SRC, "src/app/domain/m.py": "import helper\n", helper: "import app.web\n"})
+    (found,) = check(tmp_path, "src", LAYERS).violations
+    assert found.startswith("src/app/domain/m.py:1: ") and "(app.domain.m -> helper -> app.web)" in found
+
+
+def test_a_folder_with_the_name_of_a_library_is_no_error(tmp_path: Path) -> None:
+    tree(tmp_path, {**SRC, "src/app/domain/m.py": "import alembic\n", "alembic/env.py": "import app.domain\n"})
+    assert check(tmp_path, "src", LAYERS).violations == []
+
+
+def test_a_module_both_in_src_and_next_to_it_is_an_error(tmp_path: Path) -> None:
+    tree(tmp_path, {**SRC, "app/other.py": "import app.web\n"})
+    with pytest.raises(ValueError, match="^two sources for the module app: rename one$"):
+        check(tmp_path, "src", LAYERS)
+
+
+def test_the_init_file_at_the_top_cannot_be_imported_unseen(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="^cannot check the layers: the code imports what is not checked: __init__$"):
+        violations(tmp_path, {"__init__.py": "import app.web\n", "app/domain/m.py": "import __init__\n"})
+
+
+@pytest.mark.parametrize("line", ["import app.web.__init__", "from app.web import __init__"])
+def test_importing_a_packages_init_file_is_importing_the_package(tmp_path: Path, line: str) -> None:
+    assert len(violations(tmp_path, {"app/domain/m.py": f"{line}\n"})) == 1
 
 
 def test_none_of_the_projects_code_or_configuration_is_used(tmp_path: Path) -> None:

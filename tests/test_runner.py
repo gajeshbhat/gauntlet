@@ -128,7 +128,11 @@ def test_each_step_is_announced_before_it_runs(repo: Path, tmp_path: Path, capsy
 def test_produce_runs_in_a_snapshot_and_returns_the_reports(repo: Path) -> None:
     factory, made = make(python_behaviour)
     produced = runner.produce(repo, Config(), factory)
-    assert produced == {"coverage.json": b'{"files": {}}', "mutmut-results.txt": b"p.x_a__mutmut_1: killed\n"}
+    assert produced == {
+        "coverage.json": b'{"files": {}}',
+        "mutmut-results.txt": b"p.x_a__mutmut_1: killed\n",
+        "left-out-tests.txt": b"",
+    }
     (box,) = made
     assert box.ensured and box.removed
     assert box.fetched == [runner.OUT_DIR]  # results are brought back from the sandbox before it goes

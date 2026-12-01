@@ -19,7 +19,7 @@ from gauntlet.safefs import MAX_ARTIFACT_BYTES
 from gauntlet.sandbox import ExecResult, Sandbox
 from gauntlet.scope import EVERYTHING, Scope
 from gauntlet.snapshot import snapshot
-from gauntlet.steps import ARTIFACTS, COVERAGE_RC, DESELECTED, MUTATION, OWNED_COVERAGE, Step
+from gauntlet.steps import ARTIFACTS, COVERAGE_RC, DESELECTED, LEFT_OUT, MUTATION, OWNED_COVERAGE, Step
 from gauntlet.steps import steps as fixed_steps
 
 OUT_DIR = ".gauntlet-out"
@@ -73,22 +73,33 @@ def _clear(box: Sandbox, stale: tuple[str, ...]) -> None:
         raise GauntletError(f"could not clear the old mutation report: {output_tail(removal)}")
 
 
-def _run_steps(box: Sandbox, plan: list[Step], stale: tuple[str, ...] = ()) -> dict[str, bytes]:
-    """Run the plan. `stale` (the mutation report and the intermediate files the copy steps read) is removed by the
-    sandbox itself right before the mutation step: a file the tests left behind can never stand in for the report of a
-    mutation run that crashed or timed out, and the host never touches a path the tests could have turned into a
+def _run_step(box: Sandbox, step: Step) -> ExecResult:
+    print(f"gauntlet: {step.name} (up to {step.timeout // 60} min)", file=sys.stderr, flush=True)
+    done = box.exec(step.argv, dict(step.env), step.timeout)
+    if done.code != 0 and step.must_pass:
+        raise GauntletError(f"step {step.name!r} failed (exit {done.code}): {output_tail(done)}")
+    return done
+
+
+def _left_out(done: ExecResult) -> bytes:
+    """The tests a step says it ran without."""
+    lines = [line for line in done.stderr.splitlines() if line.startswith(DESELECTED)]
+    for line in lines:
+        print(f"gauntlet: mutation ran without tests that fail under mutmut: {line}", file=sys.stderr)
+    return "".join(f"{line}\n" for line in lines).encode()
+
+
+def _run_steps(box: Sandbox, plan: list[Step], stale: tuple[str, ...]) -> dict[str, bytes]:
+    """Run the plan. `stale` (the mutation report, and mutmut's working directory with its cached verdicts) is removed
+    by the sandbox itself right before the mutation step: a file the tests left behind can never stand in for the report
+    of a mutation run that crashed or timed out, and the host never touches a path the tests could have turned into a
     symlink."""
-    captured: dict[str, bytes] = {}
+    captured = {LEFT_OUT: b""}
     for step in plan:
-        if stale and step.name == "mutation":
+        if step.name == "mutation":
             _clear(box, stale)
-        print(f"gauntlet: {step.name} (up to {step.timeout // 60} min)", file=sys.stderr, flush=True)
-        done = box.exec(step.argv, dict(step.env), step.timeout)
-        if done.code != 0 and step.must_pass:
-            raise GauntletError(f"step {step.name!r} failed (exit {done.code}): {output_tail(done)}")
-        for line in done.stderr.splitlines():
-            if line.startswith(DESELECTED):
-                print(f"gauntlet: {step.name} ran without tests that fail under mutmut: {line}", file=sys.stderr)
+        done = _run_step(box, step)
+        captured[LEFT_OUT] += _left_out(done)
         if step.capture and done.stdout:
             captured[step.capture] = done.stdout.encode()
             _check_size(step.capture, captured[step.capture])
