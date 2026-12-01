@@ -4,8 +4,6 @@ The helper scripts run as `python3 -I -c`: isolated mode keeps the working direc
 path, so a project file called `re.py` or `json.py` cannot stand in for the standard library's.
 """
 
-from pathlib import PurePosixPath
-
 from gauntlet.plugin import Step
 
 PYTEST_COV = "pytest-cov==7.1.0"
@@ -15,29 +13,36 @@ COSMIC_RAY = "cosmic-ray==8.7.0"
 # build without one.
 ENV = (("SETUPTOOLS_SCM_PRETEND_VERSION", "0.0.0"),)
 
-# mutmut finds its source only through pyproject.toml / setup.cfg and cannot guess a flat layout. Point it at `src` in
-# the private copy, unless the project already configures mutmut itself. Tests are never mutated.
-CONFIGURE_MUTMUT = """
-import sys, tomllib
-from pathlib import Path
-root, src = Path(sys.argv[1]), sys.argv[2]
-pyproject, setup = root / "pyproject.toml", root / "setup.cfg"
-tool = tomllib.loads(pyproject.read_text()).get("tool", {}) if pyproject.exists() else {}
-if "mutmut" not in tool and not (setup.exists() and "[mutmut]" in setup.read_text()):
-    skip = "\\n".join(f"    {pattern}" for pattern in ("*/tests/*", "*/test_*.py", "*/conftest.py"))
-    with setup.open("a") as f:
-        f.write(f"\\n[mutmut]\\nsource_paths = {src}\\ndo_not_mutate =\\n{skip}\\n")
+# Every mutmut command runs through this: `OWNED_MUTMUT <src> <count> <file>... <mutmut arguments>`. The repository's
+# own mutmut settings could skip code or turn every mutant into a timeout, so none is read; mutmut mutates exactly the
+# files listed. Everything else is only copied, so that tests find their data. Pinned with mutmut: it replaces a
+# private function, and stops if that is gone.
+OWNED_MUTMUT = """
+import glob, os, sys
+from mutmut import configuration
+configuration._config_reader
+src, end = sys.argv[1], 3 + int(sys.argv[2])
+files, sys.argv[1:] = sys.argv[3:end], sys.argv[end:]
+values = {
+    "source_paths": sorted({f.split("/")[0] for f in files}) if src == "." else [src],
+    "only_mutate": [glob.escape(f) for f in files],
+    "also_copy": sorted(set(os.listdir()) - {".git", ".venv", ".gauntlet-out", "mutants"}),
+}
+configuration._config_reader = lambda: values.get
+from mutmut.__main__ import cli
+cli()
 """.strip()
 
 
 # mutmut stops at the first test that fails under its instrumentation (a pickling or recursion-depth test, say; in its
 # stats run or its clean run) and then checks no mutant. Rerun with each such test deselected, a parametrized one whole:
-# fewer tests can only lower the score, never flatter it.
+# fewer tests can only lower the score, never flatter it. Coverage stays off: a run of a few tests that misses the
+# project's `--cov-fail-under` would count as a caught mutant.
 RUN_MUTMUT = """
 import os, re, shlex, subprocess, sys
 deselected = []
 for _ in range(21):
-    options = " ".join(shlex.quote(f"--deselect={test}") for test in deselected)
+    options = " ".join(["--no-cov", *(shlex.quote(f"--deselect={test}") for test in deselected)])
     done = subprocess.run(sys.argv[1:], env={**os.environ, "PYTEST_ADDOPTS": options}, capture_output=True, text=True)
     print(done.stdout, end="")
     seen = done.stdout + done.stderr
@@ -53,11 +58,12 @@ sys.exit(done.returncode)
 
 # `mutmut results` only names the mutants. Add to each survivor the line it changed (from `mutmut show`), so the
 # report says which check is missing: `<mutant>: survived<TAB><old line> -> <new line>`. The first 500, 8 at a time.
+# Its arguments are the mutmut command.
 RESULTS_MUTMUT = """
 import re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 def mutmut(*args):
-    return subprocess.run([sys.executable, "-m", "mutmut", *args], capture_output=True, text=True)
+    return subprocess.run([*sys.argv[1:], *args], capture_output=True, text=True)
 done = mutmut("results", "--all", "true")
 if done.returncode:
     print(done.stderr, end="", file=sys.stderr)
@@ -180,40 +186,14 @@ def _tests(src: str, project: str, out: str) -> Step:
     )
 
 
-def mutants(only: tuple[str, ...]) -> tuple[str, ...]:
-    """mutmut's names for the mutants of the files in scope (`pkg.mod.x_*`, `pkg.mod.xǁ*`); none means all of them.
-
-    mutmut names a module by its path from the project root, less a leading `src/` or `source/`. A file it cannot
-    name gets no pattern: its mutants are not run, and a mutant that was not run never counts as caught."""
-    found: list[str] = []
-    for rel in only:
-        parts = list(PurePosixPath(rel).with_suffix("").parts)
-        if parts[0] in ("src", "source"):
-            del parts[0]
-        if parts[-1:] == ["__init__"]:
-            del parts[-1]
-        if parts and all(part.isidentifier() for part in parts):
-            found += [f"{'.'.join(parts)}.x_*", f"{'.'.join(parts)}.xǁ*"]
-    return tuple(found)
-
-
-def _mutmut(src: str, project: str, out: str, only: tuple[str, ...]) -> list[Step]:
-    uv = ("uv", "run", "--project", project)
+def _mutmut(src: str, project: str, out: str, only: tuple[str, ...]) -> list[Step]:  # noqa: ARG001
+    uv = ("uv", "run", "--project", project, "--with", PYTEST_COV, "--with", MUTMUT)
+    mutmut = ("python3", "-I", "-c", OWNED_MUTMUT, src, str(len(only)), *only)
+    run = ("python3", "-I", "-c", RUN_MUTMUT, *uv, *mutmut, "run")
+    results = (*uv, "python3", "-I", "-c", RESULTS_MUTMUT, *mutmut)
     return [
-        Step("mutation-config", ("python3", "-I", "-c", CONFIGURE_MUTMUT, project, src), timeout=60),
-        Step(
-            "mutation",
-            ("python3", "-I", "-c", RUN_MUTMUT, *uv, "--with", MUTMUT, "mutmut", "run", *mutants(only)),
-            timeout=7200,
-            must_pass=False,
-            env=ENV,
-        ),
-        Step(
-            "mutation-results",
-            (*uv, "--with", MUTMUT, "python3", "-I", "-c", RESULTS_MUTMUT),
-            "mutmut-results.txt",
-            env=ENV,
-        ),
+        Step("mutation", run, timeout=7200, must_pass=False, env=ENV),
+        Step("mutation-results", results, "mutmut-results.txt", env=ENV),
     ]
 
 

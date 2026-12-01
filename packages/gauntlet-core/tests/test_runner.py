@@ -75,18 +75,24 @@ def make(
 @pytest.mark.parametrize("src", ["../x", "/abs", "a b", "a;b", "$(x)", "-rf"])
 def test_the_src_must_be_a_safe_relative_path(src: str) -> None:
     with pytest.raises(ValueError, match="unsafe path"):
-        runner.steps(Config(language="fake", src=src), "/p")
+        runner.steps(Config(language="fake", src=src), "/p", ("a.py",))
 
 
 def test_the_plan_is_built_for_the_configured_mutation_tool() -> None:
-    plan = runner.steps(Config(language="fake", mutation_tool="other"), "/p")
-    assert [s.argv for s in plan if s.name == "mutation"] == [("fake-mutate", "other")]
+    plan = runner.steps(Config(language="fake", mutation_tool="other"), "/p", ("a.py",))
+    assert [s.argv for s in plan if s.name == "mutation"] == [("fake-mutate", "other", "a.py")]
 
 
-def test_without_a_scope_the_plan_covers_every_file(repo: Path) -> None:
-    assert runner.in_scope(repo, Config(language="fake"), parse([])) == ()
-    plan = runner.steps(Config(language="fake"), "/p")
-    assert [s.argv for s in plan if s.name == "mutation"] == [("fake-mutate", "mutmut")]
+def test_without_a_scope_every_source_file_under_src_is_mutated(repo: Path) -> None:
+    for name in ("pkg/b.py", "pkg2/c.py", "tests/test_a.py", "pkg/tests/test_d.py", "conftest.py", "notes.txt"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x = 1\n")
+    everything = ("a.py", "pkg/b.py", "pkg/tests/test_d.py", "pkg2/c.py")  # only the top-level tests are tests
+    assert runner.to_mutate(repo, Config(language="fake", src="."), parse([])) == everything
+    for src in ("pkg", "pkg/", "pkg/."):
+        assert runner.to_mutate(repo, Config(language="fake", src=src), parse([])) == everything[1:3]
+    with pytest.raises(ValueError, match=r"^nothing to mutate: no source file in scope is under src \('pkg'\)$"):
+        runner.to_mutate(repo, Config(language="fake", src="pkg"), parse(["pkg2/"]))
 
 
 def test_a_scope_names_the_source_files_the_mutation_step_looks_at(repo: Path, tmp_path: Path) -> None:
@@ -95,7 +101,7 @@ def test_a_scope_names_the_source_files_the_mutation_step_looks_at(repo: Path, t
         (repo / name).write_text("x = 1\n")
     cfg = Config(language="fake")
     scope = parse(["a.py:1-1", "tests/", "conftest.py", "notes.txt", "gone.py"])
-    assert runner.in_scope(repo, cfg, scope) == ("a.py",)  # never a test, never a file that is no source
+    assert runner.to_mutate(repo, cfg, scope) == ("a.py",)  # never a test, never a file that is no source
     factory, made = make(python_behaviour)
     runner.produce(repo, cfg, tmp_path / "out", factory, scope)
     assert [argv for argv, _, _ in made[0].calls if argv[0] == "fake-mutate"] == [["fake-mutate", "mutmut", "a.py"]]
@@ -280,8 +286,9 @@ def test_the_stale_report_is_removed_by_the_sandbox_right_before_the_mutation_st
     runner.produce(repo, Config(language="fake"), tmp_path / "out", factory)
     calls = made[0].calls
     removal = next(i for i, c in enumerate(calls) if c[0][0] == "rm")
-    assert calls[removal][0][-1] == f"{made[0].project}/inner/.gauntlet-out/mutmut-results.txt"
-    assert calls[removal + 1][0] == ["fake-mutate", "mutmut"]  # the mutation run follows at once
+    inner = f"{made[0].project}/inner"
+    assert calls[removal][0][-2:] == [f"{inner}/.gauntlet-out/mutmut-results.txt", f"{inner}/mutants"]
+    assert calls[removal + 1][0] == ["fake-mutate", "mutmut", "a.py"]  # the mutation run follows at once
     assert calls[removal][1:] == ({}, 60) and calls[removal][0][:2] == ["rm", "-rf"]
 
 

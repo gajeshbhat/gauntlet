@@ -22,7 +22,7 @@ from gauntlet.spec import parse
 @pytest.mark.parametrize("bad", ["../x", "a/../b", "/abs", "a b", "a;b", "-x", ""])
 def test_unsafe_paths(bad: str) -> None:
     with pytest.raises(ValueError, match=f"^unsafe path {re.escape(repr(bad))}$"):
-        runner.steps(Config("fake", src=bad), "/p")
+        runner.steps(Config("fake", src=bad), "/p", ("a.py",))
 
 
 # ---- the evidence report

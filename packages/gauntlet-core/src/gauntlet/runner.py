@@ -5,6 +5,7 @@ Target code (its tests, mutation runs) executes in the sandbox (this machine unl
 snapshot; its outputs are read from the snapshot and stamped.
 """
 
+import posixpath
 import re
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from gauntlet.scope import EVERYTHING, Scope
 from gauntlet.snapshot import snapshot
 
 OUT_DIR = ".gauntlet-out"
+MUTANTS = "mutants"  # where mutmut works, and caches verdicts it would reuse
 PATH_OK = re.compile(r"^(\.|[A-Za-z0-9_][A-Za-z0-9_./-]*)$")
 
 
@@ -31,22 +33,26 @@ def _safe_path(value: str) -> str:
     return value
 
 
-def steps(cfg: Config, project_dir: str, only: tuple[str, ...] = ()) -> list[Step]:
+def steps(cfg: Config, project_dir: str, files: tuple[str, ...]) -> list[Step]:
     out = f"{project_dir}/{OUT_DIR}"
-    return languages.get(cfg.language).steps(_safe_path(cfg.src), project_dir, out, cfg.mutation_tool, only)
+    return languages.get(cfg.language).steps(
+        posixpath.normpath(_safe_path(cfg.src)), project_dir, out, cfg.mutation_tool, files
+    )
 
 
-def in_scope(source: Path, cfg: Config, scope: Scope) -> tuple[str, ...]:
-    """The source files outside the tests that the scope touches: all the mutation step has to look at.
+def to_mutate(source: Path, cfg: Config, scope: Scope) -> tuple[str, ...]:
+    """The files the mutation step mutates: those in scope, outside the tests, under src. Never none.
 
-    No scope means every file, said as (). A scope that touches none has nothing to prove, and says so before any
-    test runs."""
-    if not scope.entries:
-        return ()
+    A scope that leaves none has nothing to prove, and says so before any test runs."""
     row = languages.get(cfg.language)
-    found = tuple(f for f in scope.files(source_files(source, row.suffixes)) if not re.search(row.tests, f))
-    if not found:
+    names = source_files(source, row.suffixes)
+    picked = [f for f in (scope.files(names) if scope.entries else names) if not re.search(row.tests, f)]
+    if not picked:
         raise GauntletError("nothing to check: the scope touches no source file outside the tests")
+    src = posixpath.normpath(_safe_path(cfg.src))
+    found = tuple(f for f in picked if src == "." or f.startswith(f"{src}/"))
+    if not found:
+        raise GauntletError(f"nothing to mutate: no source file in scope is under src ({src!r})")
     return found
 
 
@@ -56,7 +62,8 @@ def output_tail(done: ExecResult) -> str:
 
 
 def _stale(box: Sandbox, cfg: Config) -> tuple[str, ...]:
-    return (f"{box.project_dir}/{OUT_DIR}/{languages.get(cfg.language).mutation[cfg.mutation_tool].artifact}",)
+    report = languages.get(cfg.language).mutation[cfg.mutation_tool].artifact
+    return (f"{box.project_dir}/{OUT_DIR}/{report}", f"{box.project_dir}/{MUTANTS}")
 
 
 def _clear(box: Sandbox, stale: tuple[str, ...]) -> None:
@@ -122,7 +129,7 @@ def produce(
     source: Path, cfg: Config, out: Path, make_sandbox: Callable[[Path], Sandbox], scope: Scope = EVERYTHING
 ) -> list[str]:
     """Run the pipeline in a sandbox; leave stamped artifacts in `out`. Returns the artifact names."""
-    only = in_scope(source, cfg, scope)
+    files = to_mutate(source, cfg, scope)
     skip = excluded(out, source, ())
     before = fingerprint(source, skip)
     with tempfile.TemporaryDirectory(prefix="gauntlet-") as tmp:
@@ -130,7 +137,7 @@ def produce(
         snapshot(source, snap)
         (snap / OUT_DIR).mkdir()
         box = make_sandbox(snap)
-        plan = steps(cfg, box.project_dir, only)
+        plan = steps(cfg, box.project_dir, files)
         try:
             box.ensure()
             captured = _run_steps(box, plan, _stale(box, cfg))

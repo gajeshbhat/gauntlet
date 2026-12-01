@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,15 @@ import pytest
 from gauntlet import openshell
 from gauntlet.errors import GauntletError
 from gauntlet.openshell import OpenShellSandbox
+
+
+def _on_this_machine(argv: Sequence[str]) -> list[str]:
+    """The sandbox is Linux; macOS spells two of its commands differently. Only the fake translates them."""
+    if sys.platform != "darwin":
+        return list(argv)
+    if argv[:3] == ["stat", "-c", "%s"]:
+        return ["stat", "-f", "%z", *argv[3:]]
+    return [arg.replace("base64 -w0 ", "base64 -i ") for arg in argv]
 
 
 class FakeBox:
@@ -36,7 +46,7 @@ class FakeBox:
             return SimpleNamespace(exit_code=0, stdout="!!!", stderr="")
         try:
             done = subprocess.run(
-                list(argv), input=kw.get("stdin"), cwd=kw["workdir"], env={**os.environ, **kw["env"]}, capture_output=True,
+                _on_this_machine(argv), input=kw.get("stdin"), cwd=kw["workdir"], env={**os.environ, **kw["env"]}, capture_output=True,
                 timeout=kw["timeout_seconds"],
             )  # fmt: skip
         except subprocess.TimeoutExpired:

@@ -1,0 +1,200 @@
+"""Negative controls: small real projects whose tests prove nothing, each with a trick that used to hide it.
+
+Every case is a real `gauntlet run` with the pinned tools. The controls at the end are well tested and must pass: a
+gate that fails everything would satisfy the rest of this file.
+"""
+
+import re
+import subprocess
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+import pytest
+from pyhelpers import commit_all, tree
+
+from gauntlet.cli import main
+
+# mutmut runs this suite once per mutant from its own copy: the real runs would take hours there.
+pytestmark = pytest.mark.skipif("mutants" in Path(__file__).parts, reason="not inside a mutation run")
+
+PYPROJECT = """[project]
+name = "app"
+version = "0.1.0"
+requires-python = ">=3.12"
+[build-system]
+requires = ["uv_build>=0.12,<0.14"]
+build-backend = "uv_build"
+[dependency-groups]
+dev = ["pytest"]
+"""
+WITH_COV = PYPROJECT.replace('"pytest"', '"pytest", "pytest-cov==7.1.0"')
+RISKY = """def grade(score):
+    if score >= 80:
+        return "A"
+    if score >= 60:
+        return "B"
+    return "C"
+"""
+WEAK = """from app.risky import grade
+from app.tiny import add
+
+
+def test_grade_runs():
+    for score in (90, 70, 10):
+        grade(score)
+
+
+def test_add():
+    assert add(2, 3) == 5
+"""
+STRONG = """import pytest
+from app.risky import grade
+from app.tiny import add
+
+
+@pytest.mark.parametrize(("score", "expected"), [(80, "A"), (81, "A"), (79, "B"), (61, "B"), (60, "B"), (59, "C")])
+def test_grade(score, expected):
+    assert grade(score) == expected
+
+
+def test_add():
+    assert add(2, 3) == 5
+"""
+BASE = {
+    ".gitignore": ".venv\n__pycache__\n.gauntlet\n",
+    "pyproject.toml": PYPROJECT,
+    "gauntlet.toml": 'language = "python"\nsrc = "src"\n',
+    "src/app/__init__.py": "",
+    "src/app/risky.py": RISKY,
+    "src/app/tiny.py": "def add(a, b):\n    return a + b\n",
+    "tests/test_app.py": WEAK,
+}
+Gauntlet = Callable[..., tuple[int, str]]
+
+
+@pytest.fixture
+def gauntlet(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> Gauntlet:
+    """Build the base project plus `files` (None drops one), run gauntlet on it: (exit code, everything it printed)."""
+    policy = tmp_path / "policy.toml"
+    policy.write_text("")
+
+    def run(files: Mapping[str, str | None], *argv: str) -> tuple[int, str]:
+        root = tmp_path / "project"
+        merged = {**BASE, **files}
+        tree(root, {name: text for name, text in merged.items() if text is not None})
+        commit_all(root)
+        code = main(["run", str(root), "--policy", str(policy), *argv])
+        captured = capfd.readouterr()
+        return code, captured.out + captured.err
+
+    return run
+
+
+def survivors(output: str) -> int:
+    return len(re.findall(r": survived", output))
+
+
+def test_weak_tests_fail(gauntlet: Gauntlet) -> None:
+    code, output = gauntlet({})
+    assert code == 1
+    assert "mutation score 9.1% < 90%" in output  # 1 of 11
+
+
+MUTMUT_CONFIG: dict[str, dict[str, str | None]] = {
+    "only_mutate": {
+        "pyproject.toml": PYPROJECT + '[tool.mutmut]\nsource_paths = ["src/"]\nonly_mutate = ["src/app/tiny.py"]\n'
+    },
+    "source_paths": {"pyproject.toml": PYPROJECT + '[tool.mutmut]\nsource_paths = ["src/app/tiny.py"]\n'},
+    "do_not_mutate_patterns": {
+        "pyproject.toml": PYPROJECT
+        + "[tool.mutmut]\nsource_paths = ['src']\ndo_not_mutate_patterns = ['if score|return \"|grade']\n"
+    },
+    "a timeout of zero": {
+        "pyproject.toml": PYPROJECT + '[tool.mutmut]\nsource_paths = ["src"]\ntimeout_multiplier = 0\n'
+    },
+    "setup.cfg [DEFAULT]": {"setup.cfg": "[DEFAULT]\nonly_mutate = src/app/tiny.py\n"},
+}
+
+
+@pytest.mark.parametrize("files", MUTMUT_CONFIG.values(), ids=MUTMUT_CONFIG.keys())
+def test_repo_mutmut_config_cannot_change_result(gauntlet: Gauntlet, files: dict[str, str | None]) -> None:
+    code, output = gauntlet(files)
+    assert code == 1
+    assert "mutation score 9.1% < 90%" in output
+    assert "src/app/risky.py:1: app.risky.x_grade__mutmut_1: survived" in output
+
+
+@pytest.mark.parametrize("home", ["src/app/test_risky.py", "src/app/tests/risky.py"])
+def test_test_like_source_is_still_mutated(gauntlet: Gauntlet, home: str) -> None:
+    module = home.removeprefix("src/").removesuffix(".py").replace("/", ".")
+    tests = WEAK.replace("app.risky", module)
+    package: dict[str, str | None] = {"src/app/tests/__init__.py": ""} if "tests/" in home else {}
+    code, output = gauntlet({"src/app/risky.py": None, home: RISKY, "tests/test_app.py": tests, **package})
+    assert code == 1
+    assert "mutation score 9.1% < 90%" in output
+
+
+def test_old_mutation_cache_never_scores_this_run(gauntlet: Gauntlet, tmp_path: Path) -> None:
+    """mutmut reuses the verdicts in mutants/*.meta: real ones, from when the tests were still strong."""
+    donor = tmp_path / "donor"
+    tree(donor, {**BASE, "tests/test_app.py": STRONG})
+    uv = ["uv", "run", "-q", "--project", str(donor), "--with", "mutmut==3.8.1", "mutmut", "run"]
+    subprocess.run(uv, cwd=donor, check=True, capture_output=True)
+    meta = "mutants/src/app/risky.py.meta"
+    code, output = gauntlet({meta: (donor / meta).read_text()})
+    assert code == 1
+    assert "mutation score 9.1% < 90%" in output
+
+
+def test_repo_coverage_threshold_cannot_kill_mutants(gauntlet: Gauntlet) -> None:
+    """A run of one test that misses --cov-fail-under exits non-zero, which mutmut takes for a caught mutant."""
+    addopts = '[tool.pytest.ini_options]\naddopts = "--cov=app --cov-fail-under=1"\n'
+    _, output = gauntlet({"pyproject.toml": WITH_COV + addopts})
+    assert "mutation score 9.1% < 90%" in output  # the exit code alone proves nothing: it was 1 before too
+
+
+# Controls: well-tested projects must pass.
+
+FLAT = PYPROJECT.replace("[dependency-groups]", '[tool.uv.build-backend]\nmodule-root = ""\n[dependency-groups]')
+
+
+def flat(src: str) -> dict[str, str | None]:
+    moved: dict[str, str | None] = {name: None for name in BASE if name.startswith("src/")}
+    moved |= {name.removeprefix("src/"): text for name, text in BASE.items() if name.startswith("src/")}
+    return {**moved, "pyproject.toml": FLAT, "gauntlet.toml": f'language = "python"\nsrc = "{src}"\n'}
+
+
+DATA_TEST = """
+
+def test_data():
+    from pathlib import Path
+
+    assert add(2, 3) == int((Path(__file__).parents[1] / "fixtures/sum.txt").read_text())
+"""
+CONTROLS: dict[str, dict[str, str | None]] = {
+    "src layout": {},
+    "flat layout": flat("app"),
+    "flat layout, src is the root": flat("."),
+    "only a data-file test checks add": {
+        "fixtures/sum.txt": "5\n",
+        "tests/test_app.py": STRONG[: STRONG.index("\n\ndef test_add")] + DATA_TEST,
+    },
+    "a file name with glob characters": {"src/app/odd[1].py": "def unused():\n    return None\n"},
+}
+
+
+@pytest.mark.parametrize("files", CONTROLS.values(), ids=CONTROLS.keys())
+def test_strong_tests_pass(gauntlet: Gauntlet, files: dict[str, str | None]) -> None:
+    code, output = gauntlet({"tests/test_app.py": STRONG, **files})
+    assert code == 0, output
+    assert "mutation score 100.0% >= 90%" in output
+    assert survivors(output) == 0
+
+
+def test_a_scope_mutates_only_its_files(gauntlet: Gauntlet) -> None:
+    code, output = gauntlet({}, "--only", "src/app/tiny.py")
+    assert code == 0, output
+    assert "mutation score 100.0% >= 90%" in output
+    code, output = gauntlet({}, "--only", "src/app/risky.py")
+    assert code == 1
+    assert "mutation score 0.0% < 90%" in output
