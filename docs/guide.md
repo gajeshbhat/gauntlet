@@ -42,7 +42,7 @@ min_score = 95   # may only be stricter than the policy
 order = ["app.web", "app.service", "app.domain"]
 ```
 
-Each layer is a package, or a module inside one. A top-level single-file module can't be a layer.
+Each layer is a package or a module. All of the project's code except its tests is read, so a helper can't hide an import.
 
 ## Set your own limits
 

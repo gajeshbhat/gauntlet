@@ -154,7 +154,9 @@ def test_a_sandbox_that_will_not_start_is_a_clean_error_with_a_hint(tmp_path: Pa
     def down(name: str, image: str) -> Any:
         raise ConnectionError("gateway unreachable")
 
-    with pytest.raises(GauntletError, match=r"cannot start an OpenShell sandbox: gateway unreachable; install the SDK"):
+    with pytest.raises(
+        GauntletError, match=r"cannot start an OpenShell sandbox: gateway unreachable; install gauntlet with its extra"
+    ):
         OpenShellSandbox(tmp_path, "img", connect=down).ensure()
 
 

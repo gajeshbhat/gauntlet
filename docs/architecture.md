@@ -22,7 +22,7 @@ It all happens in one process (`cli._run`). No report is read from an earlier ru
 | `crap.py`, `units.py` | CRAP score per function; `units.py` finds functions with Python's parser, so comments can't hide them |
 | `mutation.py` | the mutation score, where each mutant is, and the branching functions that have none |
 | `exclusions.py` | `# pragma: no mutate` comments, matched the way mutmut matches them |
-| `arch.py`, `layers.py` | layer check; grimp runs in a separate, isolated process and never imports project code |
+| `arch.py` | layer check; grimp reads a checked copy of the source and never imports it |
 | `policy.py`, `config.py` | your limits, and the repo's, which can only be stricter |
 | `changed.py`, `scope.py` | `--changed` and `--only` |
 | `safefs.py` | reads source the way Python does (UTF-8 only), size-limited and only inside the project |

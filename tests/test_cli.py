@@ -178,7 +178,7 @@ APP = {"gauntlet.toml": LAYERS, "app/__init__.py": "", "app/web.py": "", "app/do
 def test_layers_are_checked(root: Path, capsys: Out) -> None:
     write(root, {**APP, "app/web.py": "from app import domain\n"})
     assert main(["run", str(root)]) == 0
-    assert "arch: 3 module(s) checked, 0 violation(s)" in capsys.readouterr().out
+    assert "arch: 4 module(s) checked, 0 violation(s)" in capsys.readouterr().out
 
 
 def test_layer_violation_through_unlisted_module_fails(root: Path, capsys: Out) -> None:
@@ -186,7 +186,7 @@ def test_layer_violation_through_unlisted_module_fails(root: Path, capsys: Out) 
     assert main(["run", str(root)]) == 1
     chain = "(app.domain -> app.helper -> app.web)"
     assert f"app/domain.py:2: app.domain imports outer layer app.web {chain}" in capsys.readouterr().out
-    assert results(root)["arch"]["stats"] == {"modules": 4, "violations": 1}
+    assert results(root)["arch"]["stats"] == {"modules": 5, "violations": 1}
 
 
 def test_layers_that_do_not_exist_are_an_error(root: Path, capsys: Out) -> None:

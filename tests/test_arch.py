@@ -1,14 +1,10 @@
-"""The layer check, with grimp in its own process as in a real run."""
+"""The layer check, with the real grimp."""
 
-import json
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from helpers import tree
 
-from gauntlet import arch, layers
 from gauntlet.arch import check, import_base
 
 LAYERS = ("app.web", "app.service", "app.domain")  # outermost first
@@ -60,13 +56,65 @@ def test_an_indirect_import_is_a_violation_through_every_way_there(tmp_path: Pat
     ]
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"app/domain/sub/m.py": "import app.web\n"},  # no __init__.py: Python imports it all the same
+        {"app/domain/m.py": "import helper.x\n", "helper/__init__.py": "", "helper/x.py": "import app.web\n"},
+        {"app/domain/m.py": "import helper.x\n", "helper/x.py": "import app.web\n"},
+        {"app/domain/m.py": "import helper\n", "helper.py": "import app.web\n"},
+    ],
+    ids=["folder without __init__", "another package", "another folder without __init__", "single-file module"],
+)
+def test_no_layout_hides_a_way_to_an_outer_layer(tmp_path: Path, files: dict[str, str]) -> None:
+    (found,) = violations(tmp_path, files)
+    assert found.startswith(f"{next(iter(files))}:1: app.domain imports outer layer app.web (app.domain.")
+
+
+def test_a_single_file_module_can_be_a_layer_and_is_reported_under_its_own_name(tmp_path: Path) -> None:
+    files = {"web.py": "", "domain.py": "\nimport web\n"}
+    (found,) = violations(tmp_path, files, ("web", "domain"))
+    assert found == "domain.py:2: domain imports outer layer web (domain -> web)"
+
+
+def test_only_source_git_lists_is_read_never_through_a_link_out_of_the_project(tmp_path: Path) -> None:
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    tree(root, {**EMPTY, ".gitignore": "ignored.py\n", "app/domain/ignored.py": "import app.web\n"})
+    tree(outside, {"__init__.py": "import app.web\n"})
+    (root / "app" / "domain" / "linked").symlink_to(outside)
+    assert check(root, ".", LAYERS).violations == []
+    (root / "app" / "domain" / "link.py").symlink_to(outside / "__init__.py")
+    with pytest.raises(ValueError, match="escapes the project root"):
+        check(root, ".", LAYERS)
+
+
+def test_source_the_other_checks_would_refuse_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="declares another encoding"):
+        violations(tmp_path, {"app/domain/m.py": "# coding: utf-7\n"})
+
+
+@pytest.mark.parametrize("other", ["app/domain/__init__.py", "app/domain/deep/m.py"])
+def test_two_files_for_one_module_are_an_error(tmp_path: Path, other: str) -> None:
+    tree(tmp_path, {"app/__init__.py": "", "app/domain.py": "", other: ""})
+    with pytest.raises(ValueError, match=r"^two sources for the module app\.domain: rename one$"):
+        check(tmp_path, ".", ("app.domain",))
+
+
+def test_tests_are_not_read_so_importing_them_is_an_error(tmp_path: Path) -> None:
+    tree(tmp_path, {"tests/data/broken.py": "def (\n", "conftest.py": "import app.web\n", "not-a-name/x.py": "def (\n"})
+    assert violations(tmp_path, {}) == []
+    with pytest.raises(
+        ValueError, match="cannot check the layers: .*imports the tests, which are not checked: conftest$"
+    ):
+        violations(tmp_path, {"app/domain/m.py": "import conftest\n"})
+
+
 def test_none_of_the_projects_code_or_configuration_is_used(tmp_path: Path) -> None:
     marker = tmp_path / "executed"
     boom = f"open({str(marker)!r}, 'w')\nraise SystemExit('ran')\n"
     files = {
         "app/__init__.py": boom,
         "app/domain/m.py": "import app.web\n" + boom,
-        "json.py": boom,  # never instead of the standard library's
         "conftest.py": boom,
         ".importlinter": "[importlinter]\nroot_package=app\n[importlinter:contract:1]\nname=x\ntype=layers\n"
         "layers=\n  app.domain\nignore_imports=\n  app.domain.m -> app.web\n",
@@ -76,43 +124,33 @@ def test_none_of_the_projects_code_or_configuration_is_used(tmp_path: Path) -> N
     assert not (tmp_path / ".grimp_cache").exists()
 
 
-@pytest.mark.parametrize(
-    ("order", "why"),
-    [
-        (("app.web", "app.nope"), "no such module: app.nope"),
-        (("nope.web",), "or another one has its name: nope"),
-        (("json.decoder",), "or another one has its name: json"),
-        (("grimp.domain",), "or another one has its name: grimp"),
-        (("single",), "or another one has its name: single"),  # a module, not a package
-    ],
-)
-def test_layers_that_are_not_the_projects_own_are_an_error_not_a_pass(
-    tmp_path: Path, order: tuple[str, ...], why: str
-) -> None:
-    decoys = {f"{name}/__init__.py": "" for name in ("json", "grimp")}
-    decoys |= {"json/decoder.py": "", "grimp/domain.py": "", "single.py": ""}
-    with pytest.raises(ValueError, match=f"^cannot check the layers: .*{why}$"):
-        violations(tmp_path, decoys, order)
+@pytest.mark.parametrize("missing", ["app.nope", "nope", "json", "json.decoder", "grimp"])
+def test_a_layer_that_is_not_in_the_project_is_an_error_not_a_pass(tmp_path: Path, missing: str) -> None:
+    with pytest.raises(ValueError, match=rf"^cannot check the layers: no such module: {missing}$"):
+        violations(tmp_path, {"app/domain/m.py": "import json, grimp\n"}, ("app.web", missing))
+
+
+@pytest.mark.parametrize("name", ["json", "grimp", "gauntlet"])
+def test_the_projects_own_package_is_read_never_an_installed_one_with_its_name(tmp_path: Path, name: str) -> None:
+    (found,) = violations(tmp_path, {"app/domain/m.py": f"import {name}\n", f"{name}.py": "import app.web\n"})
+    assert f"(app.domain.m -> {name} -> app.web)" in found
+
+
+def test_a_project_without_source_is_an_error(tmp_path: Path) -> None:
+    tree(tmp_path, {"tests/test_a.py": ""})
+    with pytest.raises(ValueError, match="^cannot check the layers: there is no source under src$"):
+        check(tmp_path, ".", LAYERS)
+
+
+def test_a_root_that_is_itself_a_package_and_deep_folders_without_an_init_are_read(tmp_path: Path) -> None:
+    deep = "app/domain/x/y/z/m.py"
+    (found,) = violations(tmp_path, {"__init__.py": "", deep: "import app.web\n"})
+    assert found.startswith(f"{deep}:1: ")
 
 
 def test_source_that_cannot_be_parsed_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="^cannot check the layers: "):
         violations(tmp_path, {"app/domain/m.py": "def (\n"})
-
-
-def test_a_check_that_says_nothing_or_hangs_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def silent(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:  # noqa: ARG001
-        return subprocess.CompletedProcess([], 1, "", "")
-
-    def hang(*args: object, **kwargs: object) -> None:
-        raise subprocess.TimeoutExpired("x", 1)
-
-    monkeypatch.setattr(arch.subprocess, "run", silent)
-    with pytest.raises(ValueError, match="^cannot check the layers: no output$"):
-        check(tmp_path, ".", LAYERS)
-    monkeypatch.setattr(arch.subprocess, "run", hang)
-    with pytest.raises(ValueError, match="^the layer check took more than 600s$"):
-        check(tmp_path, ".", LAYERS)
 
 
 @pytest.mark.parametrize(
@@ -132,19 +170,3 @@ def test_a_flat_layouts_package_can_be_src(tmp_path: Path) -> None:
 def test_src_may_not_leave_the_project(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="escapes the project root"):
         check(tmp_path, "..", LAYERS)
-
-
-def test_the_process_prints_its_report_as_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The same entry point in this process, where its coverage can be measured."""
-    tree(tmp_path, {"layerdemo/__init__.py": "", "layerdemo/a.py": "", "layerdemo/b.py": "\nimport layerdemo.a\n"})
-    monkeypatch.setattr(sys, "path", [*sys.path])
-    layers.main([str(tmp_path), "layerdemo.a", "layerdemo.b"])
-    assert sys.path[-1] == str(tmp_path)
-    violation = {"source": "layerdemo.b", "target": "layerdemo.a", "chain": ["layerdemo.b", "layerdemo.a"], "line": 2}
-    assert json.loads(capsys.readouterr().out) == {"modules": 3, "violations": [violation]}
-    with pytest.raises(ValueError, match="^no such module: layerdemo.c$"):
-        layers.main([str(tmp_path), "layerdemo.a", "layerdemo.c"])
-    with pytest.raises(ValueError, match="^not a package in .*: elsewhere, json$"):
-        layers.main([str(tmp_path), "json.decoder", "elsewhere.x"])

@@ -1,4 +1,4 @@
-"""Optional isolation: run commands in an OpenShell sandbox (`uv tool install 'gauntlet[openshell] @ git+https://github.com/gajeshbhat/gauntlet'`, plus a gateway).
+"""Optional isolation: run commands in an OpenShell sandbox (the `openshell` extra, plus a gateway).
 
 The sandbox starts from an image, with no network except the package index, and has no mount of
 the host: the snapshot is copied in as a tar and results are copied back out as one, in small pieces because a single
@@ -33,7 +33,7 @@ READ_ONLY = [
     "/dev/urandom",
 ]  # the gateway's defaults, which a policy replaces
 READ_WRITE = ["/tmp", "/dev/null", "/dev/shm"]  # shared memory is what mutmut's worker pool needs
-HINT = "install the SDK with `uv tool install 'gauntlet[openshell] @ git+https://github.com/gajeshbhat/gauntlet'` and start a gateway (see docs/guide.md)"
+HINT = "install gauntlet with its extra, gauntlet[openshell], and start a gateway (see docs/guide.md)"
 
 Connect = Callable[[str, str], AbstractContextManager[Any]]
 
