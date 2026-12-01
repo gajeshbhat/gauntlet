@@ -46,7 +46,7 @@ Generated 2026-10-16T12:00:00+00:00 by gauntlet {version("gauntlet")}.
 - Scope: mod.py:3-9
 - Source fingerprint: `{"f" * 64}`
 - gauntlet.toml sha256: `{"c" * 64}`
-- Policy: crap ceiling 7, mutation floor 91, exclusion budget 3
+- Policy: crap ceiling 7, mutation floor 91, exclusion budget 3, unmutated budget 0
 
 ## Gates
 

@@ -2,17 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet.mutation import check, locate
+from gauntlet.mutation import check, places, unmutated
 from gauntlet.results import Mutation
 from gauntlet.scope import Scope, parse
-
-RESULTS = """
-    pkg.x_a__mutmut_1: killed
-    pkg.x_a__mutmut_2: survived
-    pkg.x_b__mutmut_1: timeout
-    pkg.x_b__mutmut_2: skipped
-    pkg.x_c__mutmut_1: no tests
-"""
 
 MODULE = """import os
 
@@ -29,158 +21,181 @@ class Box:
             self.size
         )
 
-    async def later(self):
+    @staticmethod
+    async def later():
         return 1
 
 
-@staticmethod
-async def last():
+@os.wraps
+def last():
     return os.sep
 """
 
 
-def test_score_counts_killed_and_timeout_and_ignores_skipped(tmp_path: Path) -> None:
-    result = check(RESULTS, tmp_path, Scope())
-    assert (result.caught, result.total, result.pct) == (2, 4, 50.0)
-    assert result.survivors == ["pkg.x_a__mutmut_2: survived", "pkg.x_c__mutmut_1: no tests"]
+def write(root: Path, rel: str, text: str) -> str:
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_text(text)
+    return rel
 
 
-def test_score_of_nothing_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"^no mutants found: mutmut found nothing to change in the source$"):
-        check("", tmp_path, Scope())
+def score(text: str) -> Mutation:
+    return check(text, {}, Scope())
 
 
-def test_segfaults_count_as_caught(tmp_path: Path) -> None:
-    assert check("a: segfault\nb: survived\n", tmp_path, Scope()).pct == 50.0
+# ---- the score
+def test_killed_timeout_and_segfault_are_caught_and_skipped_is_no_mutant() -> None:
+    text = """Mutant results
+
+    m.x_a__mutmut_1: killed
+    m.x_a__mutmut_2: survived
+    m.x_b__mutmut_1: timeout
+    m.x_b__mutmut_2: skipped
+    m.x_c__mutmut_1: no tests
+    m.x_d__mutmut_1: segfault
+    m.x_d__mutmut_2:
+"""
+    assert score(text) == Mutation(60.0, ["m.x_a__mutmut_2: survived", "m.x_c__mutmut_1: no tests"], 3, 5)
 
 
-def test_mutants_that_were_all_never_checked_mean_mutmut_did_not_run(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"^mutmut checked no mutant: its tests never ran"):
-        check("pkg.x_a__mutmut_1: not checked\npkg.x_a__mutmut_2: not checked\n", tmp_path, Scope())
+@pytest.mark.parametrize("text", ["", "m.x_a__mutmut_1: skipped\n"])
+def test_a_report_without_mutants_is_an_error(text: str) -> None:
+    with pytest.raises(ValueError, match="^no mutants found: mutmut found nothing to change in the source$"):
+        score(text)
 
 
-def test_a_few_unchecked_mutants_among_checked_ones_are_survivors_not_an_error(tmp_path: Path) -> None:
-    assert check("pkg.x_a__mutmut_1: killed\npkg.x_a__mutmut_2: not checked\n", tmp_path, Scope()).pct == 50.0
+def test_mutants_that_were_all_never_checked_mean_mutmut_did_not_run() -> None:
+    with pytest.raises(ValueError, match="^mutmut checked no mutant: its tests never ran"):
+        score("m.x_a__mutmut_1: not checked\nm.x_a__mutmut_2: not checked\n")
+    assert score("m.x_a__mutmut_1: killed\nm.x_a__mutmut_2: not checked\n").pct == 50.0  # one ran: a real score
 
 
-@pytest.mark.parametrize("rel", ["pkg/mod.py", "src/pkg/mod.py", "source/pkg/mod.py", "pkg/mod/__init__.py"])
-def test_a_mutant_is_in_the_function_its_name_spells(tmp_path: Path, rel: str) -> None:
-    (tmp_path / rel).parent.mkdir(parents=True)
-    (tmp_path / rel).write_text(MODULE)
-    names = [
-        "pkg.mod.x_first__mutmut_1",
-        "pkg.mod.xǁBoxǁarea__mutmut_2",
-        "pkg.mod.xǁBoxǁlater__mutmut_1",
-        "pkg.mod.x_last__mutmut_12",
-    ]
-    assert locate(names, tmp_path) == {
-        names[0]: (rel, 4, 5),
-        names[1]: (rel, 11, 14),
-        names[2]: (rel, 16, 17),
-        names[3]: (rel, 21, 22),  # the `def` line, not the decorator's
+# ---- where mutants are
+@pytest.mark.parametrize(
+    ("rel", "module"),
+    [
+        ("pkg/mod.py", "pkg.mod"),
+        ("src/pkg/mod.py", "pkg.mod"),
+        ("source/pkg/mod.py", "source.pkg.mod"),  # only a leading src/ is dropped
+        ("lib/src/mod.py", "lib.src.mod"),
+        ("src/pkg/__init__.py", "pkg"),
+        ("top.py", "top"),
+    ],
+)
+def test_a_function_goes_by_the_name_mutmut_gives_it(tmp_path: Path, rel: str, module: str) -> None:
+    write(tmp_path, rel, MODULE)
+    assert places(tmp_path, [rel]) == {
+        f"{module}.x_first": (rel, 4, 5),
+        f"{module}.xǁBoxǁarea": (rel, 11, 14),
+        f"{module}.xǁBoxǁlater": (rel, 17, 18),  # a lone @staticmethod is mutated; `last`, decorated, is not
     }
 
 
-def test_the_module_directly_under_the_root_wins_over_one_under_src(tmp_path: Path) -> None:
-    for rel in ("src/pkg.py", "pkg.py"):
-        (tmp_path / rel).parent.mkdir(exist_ok=True)
-        (tmp_path / rel).write_text("def f():\n    return 1\n")
-    assert locate(["pkg.x_f__mutmut_1"], tmp_path) == {"pkg.x_f__mutmut_1": ("pkg.py", 1, 2)}
+def test_only_the_files_that_were_mutated_count_never_a_decoy_with_the_same_module_name(tmp_path: Path) -> None:
+    write(tmp_path, "app/risky.py", "\n\ndef grade():\n    return 1\n")
+    real = write(tmp_path, "src/app/risky.py", "def grade():\n    return 1\n")
+    assert places(tmp_path, [real]) == {"app.risky.x_grade": (real, 1, 2)}
+    with pytest.raises(ValueError, match=r"^mutmut cannot tell app/risky\.py and src/app/risky\.py apart: rename one$"):
+        places(tmp_path, ["app/risky.py", real])
 
 
-def test_a_name_that_points_at_no_function_has_no_place(tmp_path: Path) -> None:
-    (tmp_path / "pkg").mkdir()
-    (tmp_path / "pkg" / "mod.py").write_text(MODULE)
-    (tmp_path / "pkg" / "broken.py").write_text("def f(:\n")
-    (tmp_path / "pkg" / "nul.py").write_text("x = '\0'\n")
-    names = [
-        "x_first__mutmut_1",  # no module
-        "pkg.mod.x_gone__mutmut_1",  # no such function
-        "pkg.mod.x_area__mutmut_1",  # a method is not a function
-        "pkg.mod.xǁBoxǁsize__mutmut_1",  # not a method
-        "pkg.missing.x_f__mutmut_1",  # no such file
-        "pkg.broken.x_f__mutmut_1",  # a file Python cannot parse
-        "pkg.nul.x_f__mutmut_1",
-        "pkg.x_f__mutmut_1",  # a directory without __init__.py
-    ]
-    assert locate(names, tmp_path) == {}
+def test_a_package_and_a_module_with_one_name_are_told_apart_or_refused(tmp_path: Path) -> None:
+    for rel in ("src/pkg/__init__.py", "src/pkg.py"):
+        write(tmp_path, rel, "def f():\n    return 1\n")
+    with pytest.raises(ValueError, match="cannot tell"):
+        places(tmp_path, ["src/pkg/__init__.py", "src/pkg.py"])
 
 
-def test_the_mutant_number_is_what_follows_the_last_marker_and_a_stray_name_stops_nothing(tmp_path: Path) -> None:
-    (tmp_path / "m.py").write_text("def odd__mutmut_name():\n    return 1\n")
-    names = ["stray", "m.x_odd__mutmut_name__mutmut_4"]
-    assert locate(names, tmp_path) == {names[1]: ("m.py", 1, 2)}
+def test_of_two_functions_with_one_name_the_last_one_has_the_mutants(tmp_path: Path) -> None:
+    rel = write(tmp_path, "m.py", "def f():\n    return 1\n\n\ndef f():\n    return 2\n")
+    assert places(tmp_path, [rel]) == {"m.x_f": (rel, 5, 6)}
 
 
-def test_a_name_may_not_point_outside_the_project(tmp_path: Path) -> None:
+def test_source_python_cannot_parse_and_paths_outside_are_errors(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="^SyntaxError$"):
+        places(tmp_path, [write(tmp_path, "bad.py", "def f(:\n")])
     with pytest.raises(ValueError, match="escapes the project root"):
-        locate(["/etc/x.x_f__mutmut_1"], tmp_path)
+        places(tmp_path, ["../x.py"])
 
 
-def test_each_module_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "m.py").write_text("def f():\n    return 1\n")
-    reads: list[Path] = []
-    real = Path.read_bytes
-
-    def read(self: Path) -> bytes:
-        reads.append(self)
-        return real(self)
-
-    monkeypatch.setattr(Path, "read_bytes", read)
-    names = ["m.x_f__mutmut_1", "m.x_f__mutmut_2", "gone.x_f__mutmut_1", "gone.x_f__mutmut_2"]
-    assert list(locate(names, tmp_path)) == names[:2]
-    assert reads == [tmp_path / "m.py"]
+# ---- survivors and scopes, with f on lines 1-2 and g on 4-5 of m.py
+WHERE = {"m.x_f": ("m.py", 1, 2), "m.x_g": ("m.py", 4, 5), "m.x_odd__mutmut_name": ("m.py", 7, 8)}
 
 
-def test_survivors_say_where_and_a_scope_keeps_only_its_functions(tmp_path: Path) -> None:
-    (tmp_path / "src" / "pkg").mkdir(parents=True)
-    (tmp_path / "src" / "pkg" / "mod.py").write_text(MODULE)
-    results = (
-        "pkg.mod.x_first__mutmut_1: survived\t-    return x +    return None\n"
-        "pkg.mod.xǁBoxǁarea__mutmut_1: killed\n"
-        "pkg.mod.xǁBoxǁarea__mutmut_2: survived\n"
-    )
-    assert check(results, tmp_path, Scope()).survivors == [
-        "src/pkg/mod.py:4: pkg.mod.x_first__mutmut_1: survived [-    return x +    return None]",
-        "src/pkg/mod.py:11: pkg.mod.xǁBoxǁarea__mutmut_2: survived",
-    ]
-    scoped = check(results, tmp_path, parse(["src/pkg/mod.py:13-13"]))  # a line inside Box.area
-    assert (scoped.caught, scoped.total) == (1, 2)
-    assert scoped.survivors == ["src/pkg/mod.py:11: pkg.mod.xǁBoxǁarea__mutmut_2: survived"]
-
-
-# ---- judging, with mutants placed in m.py (f: lines 1-2, g: 4-5)
-def judge(root: Path, text: str, *only: str) -> Mutation:
-    (root / "m.py").write_text("def f():\n    return 1\n\ndef g():\n    return 2\n")
-    return check(text, root, parse(list(only)))
-
-
-def test_lines_without_a_status_are_no_mutants(tmp_path: Path) -> None:
-    result = judge(tmp_path, "Mutant results\n\n   a: killed  \nb: skipped\nc:\n")
-    assert (result.caught, result.total) == (1, 1)
-
-
-def test_a_survivor_says_where_its_code_is_and_what_it_changed(tmp_path: Path) -> None:
+def test_a_survivor_says_where_its_code_is_and_what_it_changed() -> None:
     text = "m.x_g__mutmut_1: survived\t `a < b` -> `a <= b` \nm.x_f__mutmut_1: killed\tx\nplain: survived\tswap\n"
-    assert judge(tmp_path, text).survivors == [
+    text += "m.x_odd__mutmut_name__mutmut_4: survived\n"
+    assert check(text, WHERE, Scope()).survivors == [
         "m.py:4: m.x_g__mutmut_1: survived [`a < b` -> `a <= b`]",
         "plain: survived [swap]",
+        "m.py:7: m.x_odd__mutmut_name__mutmut_4: survived",
     ]
 
 
-def test_a_scope_judges_only_the_mutants_whose_code_it_touches(tmp_path: Path) -> None:
+def test_a_scope_judges_only_the_mutants_whose_function_it_touches() -> None:
     text = "m.x_f__mutmut_1: killed\nm.x_f__mutmut_2: survived\nm.x_g__mutmut_1: survived\n"
-    assert judge(tmp_path, text).total == 3
-    assert judge(tmp_path, text, "m.py:2-3") == Mutation(50.0, ["m.py:1: m.x_f__mutmut_2: survived"], 1, 2)
-    assert judge(tmp_path, text, "m.py:5-9").total == 1
+    assert check(text, WHERE, Scope()).total == 3
+    assert check(text, WHERE, parse(["m.py:2-3"])) == Mutation(50.0, ["m.py:1: m.x_f__mutmut_2: survived"], 1, 2)
 
 
-def test_under_a_scope_a_mutant_nobody_can_place_counts_only_when_it_survived(tmp_path: Path) -> None:
+def test_under_a_scope_a_mutant_nobody_can_place_counts_only_when_it_survived() -> None:
     text = "m.x_f__mutmut_1: killed\nlost: killed\nstray: survived\n"
-    assert judge(tmp_path, text, "m.py") == Mutation(50.0, ["stray: survived"], 1, 2)
-    assert judge(tmp_path, text).total == 3  # without a scope every mutant counts
+    assert check(text, WHERE, parse(["m.py"])) == Mutation(50.0, ["stray: survived"], 1, 2)
+    assert check(text, WHERE, Scope()).total == 3  # without a scope every mutant counts
 
 
-def test_a_scope_that_touches_no_mutant_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="^no mutants in scope: --only matched no code the mutation tool changed$"):
-        judge(tmp_path, "m.x_f__mutmut_1: killed\nlost: killed\n", "other.py")
+def test_a_scope_that_touches_no_mutant_is_an_error() -> None:
+    with pytest.raises(ValueError, match="^no mutants in scope: it touches no code mutmut changed$"):
+        check("m.x_f__mutmut_1: killed\nlost: killed\n", WHERE, parse(["other.py"]))
+
+
+# ---- functions without mutants
+IF = "return 1 if x else 2"
+
+
+def without(root: Path, source: str, mutants: str, *only: str) -> list[str]:
+    rel = write(root, "m.py", source)
+    return unmutated(mutants, places(root, [rel]), root, [rel], parse(list(only)))
+
+
+def test_a_branching_function_needs_a_mutant_whatever_became_of_it(tmp_path: Path) -> None:
+    source = f"def f(x):\n    {IF}\n\n\ndef g(x):\n    {IF} if x else 3\n\n\ndef plain():\n    return 1\n"
+    f, g = "m.py:1: f has 1 branch and no mutants", "m.py:5: g has 2 branches and no mutants"
+    assert without(tmp_path, source, "m.x_plain__mutmut_1: killed\n") == [f, g]
+    assert without(tmp_path, source, "m.x_f__mutmut_1: survived\n") == [g]
+    assert without(tmp_path, source, "m.x_f__mutmut_1: killed\nm.x_g__mutmut_1: killed\n") == []
+    assert without(tmp_path, source, "m.x_plain__mutmut_1: killed\n", "m.py:6-6") == [g]
+    assert without(tmp_path, source, "m.x_f__mutmut_1: skipped\nm.x_g__mutmut_1: killed\n") == [f]
+
+
+def test_what_is_inside_a_mutated_function_is_mutated_with_it_unless_mutmut_skips_it(tmp_path: Path) -> None:
+    source = f"""def outer():
+    def plain(x):
+        {IF}
+
+    @noop
+    def decorated(x):
+        def deeper(y):
+            return y or 1
+
+        {IF}
+
+    class Local:
+        def method(self, x):
+            {IF}
+
+        def __new__(cls, x):
+            {IF}
+"""
+    assert without(tmp_path, source, "m.x_outer__mutmut_1: killed\n") == [
+        "m.py:6: decorated has 1 branch and no mutants",
+        "m.py:7: deeper has 1 branch and no mutants",
+        "m.py:16: __new__ has 1 branch and no mutants",
+    ]
+
+
+def test_every_file_is_looked_at_even_one_mutmut_was_not_given(tmp_path: Path) -> None:
+    mutated = write(tmp_path, "src/a.py", f"def f(x):\n    {IF}\n")
+    other = write(tmp_path, "other.py", f"def f(x):\n    {IF}\n")  # the same lines, in another file
+    where = places(tmp_path, [mutated])
+    found = unmutated("a.x_f__mutmut_1: killed\n", where, tmp_path, [mutated, other], Scope())
+    assert found == ["other.py:1: f has 1 branch and no mutants"]

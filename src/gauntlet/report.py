@@ -39,7 +39,7 @@ def render(
         f"- Source fingerprint: `{fingerprint}`",
         f"- gauntlet.toml sha256: `{config_sha256}`",
         f"- Policy: crap ceiling {policy.crap_ceiling}, mutation floor {policy.mutation_floor}, "
-        f"exclusion budget {policy.max_exclusions}",
+        f"exclusion budget {policy.max_exclusions}, unmutated budget {policy.max_unmutated}",
         "",
         "## Gates",
         "",

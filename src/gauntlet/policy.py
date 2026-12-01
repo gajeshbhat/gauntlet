@@ -19,6 +19,7 @@ RANGES = {
     "crap_ceiling": (0, 1000),
     "mutation_floor": (0, 100),
     "max_exclusions": (0, 100_000),
+    "max_unmutated": (0, 100_000),
 }
 SANDBOXES = ("local", "openshell")
 
@@ -28,6 +29,7 @@ class Policy:
     crap_ceiling: int = 8  # repo crap.max may be lower, never higher
     mutation_floor: int = 90  # repo mutation.min_score may be higher, never lower
     max_exclusions: int = 0  # budget of single-line `# pragma: no mutate` comments in scope
+    max_unmutated: int = 0  # budget of branching functions in scope that mutmut can put no mutant in
     require_pin: bool = False  # refuse a gauntlet.toml that was never pinned
     require_arch: bool = False  # a gauntlet.toml without [layers] fails the run instead of skipping the check
     pins: dict[str, str] = field(default_factory=lambda: dict[str, str]())

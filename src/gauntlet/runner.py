@@ -38,7 +38,7 @@ def steps(cfg: Config, project_dir: str, files: tuple[str, ...]) -> list[Step]:
     return fixed_steps(posixpath.normpath(_safe_path(cfg.src)), project_dir, out, files)
 
 
-def _checkable(source: Path, scope: Scope) -> list[str]:
+def checkable(source: Path, scope: Scope) -> list[str]:
     """The source files in scope, outside the tests."""
     names = [f for f in source_files(source) if not is_test(f)]
     found = scope.files(names) if scope.entries else names
@@ -52,7 +52,7 @@ def to_mutate(source: Path, cfg: Config, scope: Scope) -> tuple[str, ...]:
 
     A scope that leaves none has nothing to prove, and says so before any test runs."""
     src = posixpath.normpath(_safe_path(cfg.src))
-    found = tuple(f for f in _checkable(source, scope) if src == "." or f.startswith(f"{src}/"))
+    found = tuple(f for f in checkable(source, scope) if src == "." or f.startswith(f"{src}/"))
     if not found:
         raise GauntletError(f"nothing to mutate: no source file in scope is under src ({src!r})")
     return found

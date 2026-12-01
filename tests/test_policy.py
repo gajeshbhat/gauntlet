@@ -119,7 +119,8 @@ def test_malformed_pins_are_errors(write_policy: Callable[[str], Path]) -> None:
     [
         ("crap_ceiling = 3", "crap_ceiling", 3),
         ("mutation_floor = 99", "mutation_floor", 99),
-        ("max_exclusions = 0", "max_exclusions", 0),
+        ("max_exclusions = 5", "max_exclusions", 5),
+        ("max_unmutated = 5", "max_unmutated", 5),
         ("require_pin = true", "require_pin", True),
     ],
 )

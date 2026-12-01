@@ -49,7 +49,11 @@ class A:
         async def method(self):
             return self
 """
-    assert units(source) == [Unit("outer", 2, 5, 2), Unit("inner", 3, 4, 2), Unit("method", 11, 12, 1)]
+    assert units(source) == [
+        Unit("outer", 2, 5, 2),
+        Unit("inner", 3, 4, 2),
+        Unit("method", 11, 12, 1, mutable=False),
+    ]
 
 
 def test_a_lambda_outside_any_function_is_a_unit() -> None:
@@ -75,3 +79,24 @@ def test_source_nested_too_deep_is_an_error(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(module, "_units", too_deep)
     with pytest.raises(ValueError, match="^RecursionError$"):
         units("x = 1\n")
+
+
+@pytest.mark.parametrize(
+    ("header", "mutable"),
+    [
+        ("def f():", True),
+        ("@staticmethod\ndef f():", True),
+        ("@classmethod\nasync def f():", True),
+        ("@property\ndef f():", False),
+        ("@builtins.staticmethod\ndef f():", False),
+        ("@staticmethod\n@noop\ndef f():", False),
+        ("@staticmethod()\ndef f():", False),
+        ("def __new__():", False),
+        ("def __setattr__():", False),
+        ("def __getattribute__():", False),
+        ("def __init__():", True),
+    ],
+)
+def test_what_mutmut_never_mutates(header: str, mutable: bool) -> None:
+    (unit,) = units(f"{header}\n    return 1\n")
+    assert unit.mutable is mutable

@@ -102,8 +102,9 @@ def test_a_run_needs_no_config_and_reports_every_check(root: Path, capsys: Out) 
         "arch: skipped (no layers configured)",
         "crap: 1 function(s) checked, 0 over CRAP 8",
         "exclusions: 0 `no mutate` comment(s) (budget 0), 0 block or start/end (never allowed)",
-        "p.y: survived",
+        "mod.py:1: mod.x_g__mutmut_10: survived",
         "mutation score 90.0% >= 90%",
+        "unmutated: 0 branching function(s) without mutants (budget 0)",
         f"evidence: {root / '.gauntlet' / 'EVIDENCE.md'}",
     ]
     assert "gauntlet: mutating the code under '.'" in captured.err
@@ -130,8 +131,10 @@ def test_results_json_has_every_field(root: Path, monkeypatch: pytest.MonkeyPatc
         {"gate": "exclusions", "ok": True,
          "summary": "exclusions: 0 `no mutate` comment(s) (budget 0), 0 block or start/end (never allowed)",
          "findings": [], "stats": {"single": 0, "regions": 0}, "skipped": False},
-        {"gate": "mutation", "ok": True, "summary": "mutation score 90.0% >= 90%", "findings": ["p.y: survived"],
+        {"gate": "mutation", "ok": True, "summary": "mutation score 90.0% >= 90%", "findings": ["mod.py:1: mod.x_g__mutmut_10: survived"],
          "stats": {"score": 90.0, "caught": 9, "total": 10}, "skipped": False},
+        {"gate": "unmutated", "ok": True, "summary": "unmutated: 0 branching function(s) without mutants (budget 0)",
+         "findings": [], "stats": {"functions": 0}, "skipped": False},
     ]  # fmt: skip
 
 
@@ -386,17 +389,26 @@ def test_changed_and_only_add_up_to_the_scope(root: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(cli, "MAKE_SANDBOX", answering(spy))
     (root / "mod.py").write_text(BRANCHY + "\n\ndef h():\n    return 1\n")
-    assert main(["run", str(root), "--changed"]) == 1  # no caught mutant is placed in the new function
+    assert main(["run", str(root), "--changed"]) == 2  # the stand-in has no mutant for h: nothing was proven
+    assert "no mutants in scope" in capsys.readouterr().err
     assert any(argv[-4:] == [".", "1", "mod.py", "run"] for argv in seen)
-    assert "crap: 1 function(s) checked, 0 over CRAP 8" in capsys.readouterr().out  # h alone, not g
-    evidence = root / ".gauntlet" / "EVIDENCE.md"
-    assert "- Scope: mod.py:17-20\n" in evidence.read_text()
-    assert f"gauntlet run {root} --changed HEAD\n" in evidence.read_text()
 
+    (root / "mod.py").write_text(BRANCHY.replace("return 0", "return -0"))
+    assert main(["run", str(root), "--changed"]) == 0
+    evidence = root / ".gauntlet" / "EVIDENCE.md"
+    assert "- Scope: mod.py:16-16\n" in evidence.read_text()
+    assert f"gauntlet run {root} --changed HEAD\n" in evidence.read_text()
     main(["run", str(root), "--only", "mod.py:1-1", "--only", "x.py", "--changed", "HEAD"])
-    assert "crap: 2 function(s) checked" in capsys.readouterr().out
-    assert "- Scope: mod.py:1-1, x.py, mod.py:17-20\n" in evidence.read_text()
+    assert "- Scope: mod.py:1-1, x.py, mod.py:16-16\n" in evidence.read_text()
     assert f"gauntlet run {root} --only mod.py:1-1 --only x.py --changed HEAD\n" in evidence.read_text()
+
+
+def test_unmutated_functions_need_a_budget_from_the_policy(root: Path, capsys: Out, write_policy: WritePolicy) -> None:
+    write(root, {"mod.py": BRANCHY + "pick = lambda x: x or 1\n"})
+    assert main(["run", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "mod.py:17: <lambda> has 1 branch and no mutants\nunmutated: 1 branching function(s)" in out
+    assert main(["run", str(root), "--policy", str(write_policy("max_unmutated = 1\n"))]) == 0
 
 
 def test_changed_needs_a_commit_and_a_change(root: Path, capsys: Out) -> None:

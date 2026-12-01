@@ -5,12 +5,14 @@ by a tab and the change the mutant made. mutmut itself never runs here: see step
 """
 
 import ast
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from gauntlet.errors import GauntletError
 from gauntlet.results import Mutation
 from gauntlet.safefs import MAX_SOURCE_BYTES, inside, read_text
 from gauntlet.scope import Scope
+from gauntlet.units import FUNCTION, Unit, is_mutable, parse, units
 
 Where = tuple[str, int, int]  # where a mutant's code is: project-relative file, first line, last line
 Row = tuple[str, str, str]  # mutant, status, the change it made ("" when the report does not say)
@@ -22,54 +24,50 @@ BROKEN = (
     "mutmut checked no mutant: its tests never ran (a failing test or a layout it cannot handle makes it "
     "stop before the first mutant)"
 )
-ROOTS = ("", "src/", "source/")  # mutmut names a module by its path from the project root, less one of these
-DEF = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
-def _defs(rel: str, prefix: str, body: list[ast.stmt]) -> dict[str, Where]:
-    """The functions defined directly in `body`, under mutmut's name for them."""
-    return {
-        f"{prefix}{node.name}": (rel, node.lineno, node.end_lineno or node.lineno)
-        for node in body
-        if isinstance(node, DEF)
-    }
+def _module(rel: str) -> str:
+    """mutmut's name for a file's module."""
+    return rel.removesuffix(".py").replace("/", ".").removeprefix("src.")
+
+
+def _name(module: str, function: str) -> str:
+    return f"{module}.{function}".replace(".__init__.", ".")
 
 
 def _functions(rel: str, text: str) -> dict[str, Where]:
-    """mutmut's name for every function and method of the module (`x_f`, `xǁClassǁmethod`) -> where it is."""
-    try:
-        body = ast.parse(text).body
-    except (SyntaxError, ValueError):
-        return {}
-    found = _defs(rel, "x_", body)
-    for node in body:
-        if isinstance(node, ast.ClassDef):
-            found |= _defs(rel, f"xǁ{node.name}ǁ", node.body)
-    return found
+    """mutmut's name for each function and method it can mutate (`m.x_f`, `m.xǁClassǁmethod`) -> where it is.
+
+    Of two with one name the last wins: the other one gets no mutants of its own."""
+    module, body = _module(rel), parse(text).body
+    groups = [("x_", body), *((f"xǁ{c.name}ǁ", c.body) for c in body if isinstance(c, ast.ClassDef))]
+    return {
+        _name(module, prefix + node.name): (rel, node.lineno, node.end_lineno or node.lineno)
+        for prefix, nodes in groups
+        for node in nodes
+        if isinstance(node, FUNCTION) and is_mutable(node)
+    }
 
 
-def _module(root: Path, module: str) -> dict[str, Where]:
-    stem = module.replace(".", "/")
-    for rel in (f"{base}{stem}{tail}" for base in ROOTS for tail in (".py", "/__init__.py")):
-        path = inside(root, rel)
-        if path.is_file():
-            return _functions(rel, read_text(path, MAX_SOURCE_BYTES))
-    return {}
+def _read(root: Path, rel: str) -> str:
+    return read_text(inside(root, rel), MAX_SOURCE_BYTES)
 
 
-def locate(names: list[str], root: Path) -> dict[str, Where]:
-    """`pkg.mod.x_f__mutmut_3` is in function `f` of pkg/mod.py; a name that points at no function is left out."""
-    modules: dict[str, dict[str, Where]] = {}
+def places(root: Path, files: Iterable[str]) -> dict[str, Where]:
+    """Where each function that can have mutants is, by mutmut's name for it. `files` are the ones it mutated."""
     found: dict[str, Where] = {}
-    for name in names:
-        module, _, function = name.rpartition("__mutmut_")[0].rpartition(".")
-        if not module:
-            continue
-        if module not in modules:
-            modules[module] = _module(root, module)
-        if function in modules[module]:
-            found[name] = modules[module][function]
+    modules: dict[str, str] = {}
+    for rel in files:
+        module = _name(_module(rel), "")
+        if module in modules:
+            raise GauntletError(f"mutmut cannot tell {modules[module]} and {rel} apart: rename one")
+        modules[module] = rel
+        found |= _functions(rel, _read(root, rel))
     return found
+
+
+def _place(mutant: str, where: Mapping[str, Where]) -> Where | None:
+    return where.get(mutant.rpartition("__mutmut_")[0])
 
 
 def _rows(text: str) -> list[Row]:
@@ -99,12 +97,30 @@ def _finding(row: Row, where: Where | None) -> str:
     return f"{place}{name}: {status}" + (f" [{change}]" if change else "")
 
 
-def check(text: str, root: Path, scope: Scope) -> Mutation:
-    rows = _rows(text)
-    places = locate([name for name, _, _ in rows], root)
-    seen = [r for r in rows if _in_scope(places.get(r[0]), r[1] in CAUGHT, scope)]
+def check(text: str, where: Mapping[str, Where], scope: Scope) -> Mutation:
+    seen = [r for r in _rows(text) if _in_scope(_place(r[0], where), r[1] in CAUGHT, scope)]
     if not seen:
-        raise GauntletError("no mutants in scope: --only matched no code the mutation tool changed")
-    survivors = [_finding(r, places.get(r[0])) for r in seen if r[1] not in CAUGHT]
+        raise GauntletError("no mutants in scope: it touches no code mutmut changed")
+    survivors = [_finding(r, _place(r[0], where)) for r in seen if r[1] not in CAUGHT]
     caught = len(seen) - len(survivors)
     return Mutation(100 * caught / len(seen), survivors, caught, len(seen))
+
+
+def _proven(unit: Unit, every: list[Unit], mutated: set[tuple[int, int]]) -> bool:
+    """Whether the function that mutmut sees `unit` as part of has mutants, with nothing it skips in between."""
+    around = [u for u in every if u.line <= unit.line and unit.end <= u.end]  # includes the unit itself
+    return all(u.mutable for u in around) and any((u.line, u.end) in mutated for u in around)
+
+
+def unmutated(text: str, where: Mapping[str, Where], root: Path, files: Iterable[str], scope: Scope) -> list[str]:
+    """The functions in scope that branch, in `files`, and that no mutant is in: the score says nothing about them."""
+    hit = {place for name, _, _ in _rows(text) if (place := _place(name, where))}
+    out: list[str] = []
+    for rel in files:
+        every = units(_read(root, rel))
+        mutated = {(lo, hi) for path, lo, hi in hit if path == rel}
+        for u in every:
+            if u.complexity > 1 and scope.overlaps(rel, u.line, u.end) and not _proven(u, every, mutated):
+                branches = f"{u.complexity - 1} branch{'es' if u.complexity > 2 else ''}"
+                out.append(f"{rel}:{u.line}: {u.name} has {branches} and no mutants")
+    return out

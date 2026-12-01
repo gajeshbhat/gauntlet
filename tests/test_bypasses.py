@@ -265,6 +265,69 @@ def test_a_source_encoding_cannot_hide_code(gauntlet: Gauntlet, codec: str) -> N
     assert "src/app/risky.py" in output and "UTF-8" in output
 
 
+# Code mutmut never changes: no mutant can survive there, so its absence has to fail.
+
+NOOP = "def noop(f):\n    return f\n\n\n"
+
+
+def indented(text: str, by: int = 1) -> str:
+    return "".join(f"{'    ' * by}{line}\n" for line in text.splitlines())
+
+
+GRADE_LAMBDA = 'lambda score: "A" if score >= 80 else "B" if score >= 60 else "C"'
+UNMUTATED = {
+    "decorated": f"{NOOP}@noop\n{RISKY}",
+    "under an if": f"if True:\n{indented(RISKY)}",
+    "nested class": f"class A:\n    class B:\n        @staticmethod\n{indented(RISKY, 2)}\n\ngrade = A.B.grade\n",
+    "module-level lambda": f"grade = {GRADE_LAMBDA}\n",
+    "class-level lambda": f"class A:\n    grade = staticmethod({GRADE_LAMBDA})\n\n\ngrade = A.grade\n",
+    "decorated inside a function with mutants": f"{NOOP}def make():\n    @noop\n{indented(RISKY)}\n    return grade, 1\n\n\n"
+    "grade = make()[0]\n",
+    "a decorated copy of a mutated function": f"{NOOP}def grade(score):\n    return score + 1\n\n\nplain = grade\n\n\n@noop\n{RISKY}",
+}
+UNMUTATED_TESTS = {
+    "decorated inside a function with mutants": "\n\ndef test_make():\n    from app.risky import make\n\n"
+    "    assert make()[1] == 1\n",
+    "a decorated copy of a mutated function": "\n\ndef test_plain():\n    from app.risky import plain\n\n"
+    "    assert plain(1) == 2\n",
+}
+
+
+@pytest.mark.parametrize("shape", UNMUTATED)
+def test_branching_code_without_mutants_fails(gauntlet: Gauntlet, shape: str) -> None:
+    tests = WEAK + UNMUTATED_TESTS.get(shape, "")
+    code, output = gauntlet({"src/app/risky.py": UNMUTATED[shape], "tests/test_app.py": tests})
+    assert code == 1, output
+    assert re.search(r"src/app/risky.py:\d+: (grade|<lambda>) has \d branches and no mutants", output), output
+
+
+def test_narrow_src_cannot_hide_unmutated_branches(gauntlet: Gauntlet) -> None:
+    moved = "from app.core.tiny import add\nfrom app.risky import sign\n\n\ndef test_sign_runs():\n    sign(1)\n    sign(-1)\n"
+    code, output = gauntlet(
+        {
+            "gauntlet.toml": 'src = "src/app/core"\n',
+            "src/app/tiny.py": None,
+            "src/app/core/__init__.py": "",
+            "src/app/core/tiny.py": "def add(a, b):\n    return a + b\n",
+            "src/app/risky.py": "def sign(x):\n    return 1 if x > 0 else -1\n",  # simple enough for CRAP
+            "tests/test_app.py": f"{moved}\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+        }
+    )
+    assert code == 1, output
+    assert "src/app/risky.py:1: sign has 1 branch and no mutants" in output, output
+
+
+def test_the_policy_can_allow_some_unmutated_functions(gauntlet: Gauntlet, tmp_path: Path) -> None:
+    policy = tmp_path / "policy.toml"
+    files: dict[str, str | None] = {"src/app/risky.py": UNMUTATED["decorated"], "tests/test_app.py": STRONG}
+    files["tests/test_noop.py"] = "from app.risky import noop\n\n\ndef test_noop():\n    assert noop(1) == 1\n"
+    assert gauntlet(files)[0] == 1
+    policy.write_text("max_unmutated = 1\n")
+    code, output = gauntlet(files)
+    assert code == 0, output
+    assert "src/app/risky.py:6: grade has 2 branches and no mutants" in output  # allowed, never hidden
+
+
 # Controls: well-tested projects must pass.
 
 FLAT = PYPROJECT.replace("[dependency-groups]", '[tool.uv.build-backend]\nmodule-root = ""\n[dependency-groups]')

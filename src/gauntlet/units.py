@@ -20,6 +20,7 @@ class Unit:
     line: int
     end: int
     complexity: int
+    mutable: bool = True  # False: mutmut never mutates it, nor anything in it (see `is_mutable`)
 
 
 def parse(text: str) -> ast.Module:
@@ -27,6 +28,15 @@ def parse(text: str) -> ast.Module:
         return ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
         raise GauntletError(type(e).__name__) from None
+
+
+NEVER_MUTATED = {"__getattribute__", "__setattr__", "__new__"}
+
+
+def is_mutable(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """mutmut leaves some methods alone, and any decorated function, except a lone @staticmethod or @classmethod."""
+    names = [d.id if isinstance(d, ast.Name) else "" for d in fn.decorator_list]
+    return fn.name not in NEVER_MUTATED and (not names or names in (["staticmethod"], ["classmethod"]))
 
 
 def _own(node: ast.AST) -> Iterator[ast.AST]:
@@ -45,13 +55,20 @@ def _branches(node: ast.AST) -> int:
     return int(isinstance(node, BRANCH))
 
 
+def _unit(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> Unit:
+    complexity = 1 + sum(map(_branches, _own(node)))
+    end = node.end_lineno or node.lineno
+    if isinstance(node, ast.Lambda):
+        return Unit("<lambda>", node.lineno, end, complexity)
+    return Unit(node.name, node.lineno, end, complexity, is_mutable(node))
+
+
 def _units(node: ast.AST, nested: bool) -> Iterator[Unit]:
     for child in ast.iter_child_nodes(node):
-        function = isinstance(child, FUNCTION)
+        function = isinstance(child, (*FUNCTION, ast.Lambda))
         if isinstance(child, FUNCTION) or (isinstance(child, ast.Lambda) and not nested):
-            name = child.name if isinstance(child, FUNCTION) else "<lambda>"
-            yield Unit(name, child.lineno, child.end_lineno or child.lineno, 1 + sum(map(_branches, _own(child))))
-        yield from _units(child, nested or function or isinstance(child, ast.Lambda))
+            yield _unit(child)
+        yield from _units(child, nested or function)
 
 
 def units(text: str) -> list[Unit]:

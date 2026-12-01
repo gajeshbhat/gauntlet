@@ -61,7 +61,8 @@ class RunSandbox:
                 cov = {"files": {"mod.py": {"executed_lines": [1], "missing_lines": list(range(2, 17))}}}
             (out / "coverage.json").write_text(json.dumps(cov))
         if RESULTS_MUTMUT in argv:
-            return ExecResult(0, "p.x: killed\n" * 9 + "p.y: survived\n", "")
+            killed = "".join(f"mod.x_g__mutmut_{n}: killed\n" for n in range(1, 10))
+            return ExecResult(0, f"{killed}mod.x_g__mutmut_10: survived\n", "")
         return ExecResult(0, "", "")
 
     def fetch(self, subdir: str) -> None: ...

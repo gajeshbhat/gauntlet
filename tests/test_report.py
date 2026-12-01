@@ -24,7 +24,7 @@ def test_header_and_provenance() -> None:
     assert "Generated 2026-10-16T12:00:00+00:00 by gauntlet " in text
     assert "`" + "f" * 64 + "`" in text
     assert "`" + "c" * 64 + "`" in text
-    assert "crap ceiling 7, mutation floor 91, exclusion budget 3" in text
+    assert "crap ceiling 7, mutation floor 91, exclusion budget 3, unmutated budget 0" in text
 
 
 def test_gate_table_marks_pass_and_fail() -> None:

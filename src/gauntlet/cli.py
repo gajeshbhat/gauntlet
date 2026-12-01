@@ -54,8 +54,19 @@ def _crap(run: Run, text: str) -> GateResult:
     return GateResult("crap", not found, summary, found, {"functions": result.evaluated, "over": len(found)})
 
 
+def _places(run: Run) -> dict[str, mutation.Where]:
+    return mutation.places(run.root, runner.to_mutate(run.root, run.cfg, run.scope))
+
+
+def _unmutated(run: Run, text: str) -> GateResult:
+    found = mutation.unmutated(text, _places(run), run.root, runner.checkable(run.root, run.scope), run.scope)
+    budget = run.policy.max_unmutated
+    summary = f"unmutated: {len(found)} branching function(s) without mutants (budget {budget})"
+    return GateResult("unmutated", len(found) <= budget, summary, tuple(found), {"functions": len(found)})
+
+
 def _mutation(run: Run, text: str) -> GateResult:
-    m = mutation.check(text, run.root, run.scope)
+    m = mutation.check(text, _places(run), run.scope)
     ok = m.pct >= run.cfg.mutation_min
     summary = f"mutation score {m.pct:.1f}% {'>=' if ok else '<'} {run.cfg.mutation_min}%"
     stats = {"score": m.pct, "caught": m.caught, "total": m.total}
@@ -78,6 +89,7 @@ def _judge(run: Run, produced: Mapping[str, bytes]) -> list[GateResult]:
         _crap(run, produced[COVERAGE].decode()),
         _exclusions(run),
         _mutation(run, produced[MUTATION].decode()),
+        _unmutated(run, produced[MUTATION].decode()),
     ]
 
 
