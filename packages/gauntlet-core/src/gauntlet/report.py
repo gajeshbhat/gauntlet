@@ -10,7 +10,7 @@ LIMITS = (
     "- The gates measure the code against the configured constraints; they cannot show those constraints are complete.",
     "- Tests can forge coverage or mutation results; a sandbox protects the host, not the numbers.",
     "- Mutation testing samples the mutants its tool generates; a surviving or missing mutant is no proof either way.",
-    "- A human should read the spec the tests encode, not only this report.",
+    "- A human should review the code and its tests, not only this report.",
 )
 
 

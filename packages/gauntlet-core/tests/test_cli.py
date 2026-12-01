@@ -316,7 +316,7 @@ def test_stamp_needs_artifacts(tmp_path: Path, capsys: Out) -> None:
 
 
 def test_gate_table_is_complete() -> None:
-    assert set(cli.GATES) == {"arch", "clean", "harden", "exclusions", "spec", "check"}
+    assert set(cli.GATES) == {"arch", "clean", "harden", "exclusions", "check"}
 
 
 # ---- every gate checks exactly its own artifacts
@@ -436,48 +436,6 @@ def test_report_carries_the_real_fingerprint_in_a_repository(tmp_path: Path) -> 
     assert main(["stamp", str(root)]) == 0
     assert main(["clean", str(root), "--report", str(root / "E.md")]) == 0
     assert fingerprint(root, ("E.md", "gauntlet-manifest.json")) in (root / "E.md").read_text()
-
-
-# ---- spec and diagram
-FEATURE = "Feature: f\n  @test(mod.py::g)\n  Scenario: s\n    When x\n    Then y\n"
-
-
-def test_spec_gate_passes_a_traceable_spec(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path)
-    (tmp_path / "spec.feature").write_text(FEATURE)
-    assert cli_run("spec", tmp_path) == 0
-    assert capsys.readouterr().out == "spec: 1 scenario(s), 0 problem(s)\n"
-
-
-def test_spec_gate_lists_every_problem(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path)
-    (tmp_path / "other.feature").write_text("Feature: f\n  Scenario: s\n    Given a\n")
-    assert cli_run("spec", tmp_path, "--feature", tmp_path / "other.feature") == 1
-    out = capsys.readouterr().out.splitlines()
-    assert "'s' has no When" in out
-    assert out[-1] == "spec: 1 scenario(s), 3 problem(s)"
-
-
-def test_spec_gate_needs_the_file(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    py_project(tmp_path)
-    assert cli_run("spec", tmp_path) == 2
-    assert "spec.feature" in capsys.readouterr().err
-
-
-def test_diagram_prints_mermaid_for_python(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "fake"\n[layers]\norder = ["web", "domain"]\n')
-    (tmp_path / "web").mkdir()
-    (tmp_path / "domain").mkdir()
-    (tmp_path / "web" / "v.py").write_text("import domain.m\n")
-    (tmp_path / "domain" / "m.py").write_text("")
-    assert cli_run("diagram", tmp_path) == 0
-    assert capsys.readouterr().out == 'flowchart TD\n  L0["web"]\n  L1["domain"]\n  L0 --> L1\n'
-
-
-def test_diagram_needs_layers(tmp_path: Path, capsys: Out, cli_run: Callable[..., int]) -> None:
-    project(tmp_path, 'language = "fake"\n')
-    assert cli_run("diagram", tmp_path) == 2
-    assert "no layers configured" in capsys.readouterr().err
 
 
 def test_evidence_report_from_a_gate_has_the_real_language_hash_and_time(

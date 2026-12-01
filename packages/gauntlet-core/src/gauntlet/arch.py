@@ -32,7 +32,6 @@ def layer_of(module: str, layers: tuple[str, ...], sep: str = ".") -> int | None
 class ArchResult:
     modules: int  # modules that belong to a layer; 0 means the gate saw nothing and must not pass
     violations: list[Violation]
-    edges: frozenset[tuple[int, int]] = frozenset()  # (importer layer, imported layer) between different layers
 
 
 def _violations(rel: Path, layers: tuple[str, ...], own: int, found: list[tuple[int, str]]) -> list[Violation]:
@@ -63,11 +62,6 @@ def _forbidden(rel: Path, module: str, forbid: tuple[Rule, ...], found: list[tup
     return out
 
 
-def _edges(own: int, layers: tuple[str, ...], found: list[tuple[int, str]]) -> set[tuple[int, int]]:
-    targets = {layer_of(name, layers) for _, name in found}
-    return {(own, t) for t in targets if t is not None and t != own}
-
-
 def _imports_of(root: Path, rel: Path, language: Language, package: list[str], max_bytes: int) -> list[tuple[int, str]]:
     try:
         return language.imports(read_text(inside(root, str(rel)), max_bytes), package)
@@ -84,7 +78,6 @@ def check(
 ) -> ArchResult:
     modules = 0
     violations: list[Violation] = []
-    edges: set[tuple[int, int]] = set()
     for path in sorted(p for suffix in language.suffixes for p in root.rglob(f"*{suffix}")):
         rel = path.relative_to(root)
         parts = rel.with_suffix("").parts
@@ -94,15 +87,13 @@ def check(
             modules += 1
             found = _imports_of(root, rel, language, list(parts[:-1]), max_bytes)
             violations += _violations(rel, layers, own, found) + _forbidden(rel, module, forbid, found)
-            edges |= _edges(own, layers, found)
-    return ArchResult(modules, violations, frozenset(edges))
+    return ArchResult(modules, violations)
 
 
 def _merge(results: list[ArchResult]) -> ArchResult:
     return ArchResult(
         sum(r.modules for r in results),
         [v for r in results for v in r.violations],
-        frozenset(e for r in results for e in r.edges),
     )
 
 

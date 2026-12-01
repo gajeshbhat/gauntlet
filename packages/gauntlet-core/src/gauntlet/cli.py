@@ -14,7 +14,6 @@ from gauntlet import (
     backends,
     changed,
     clean,
-    diagram,
     exclusions,
     harden,
     languages,
@@ -24,7 +23,6 @@ from gauntlet import (
     report,
     runner,
     scaffold,
-    spec,
 )
 from gauntlet.config import Config, load
 from gauntlet.errors import GauntletError
@@ -43,7 +41,6 @@ class Run:
     cfg: Config  # effective config: the repo's values after the policy has been applied
     scope: Scope
     policy: Policy
-    feature: Path | None = None  # the Gherkin file for the spec gate
 
 
 def _trusted(run: Run, names: list[str]) -> None:
@@ -110,14 +107,6 @@ def _exclusions(run: Run) -> GateResult:
     return GateResult("exclusions", ok, summary, tuple(pragmas + configured), stats)
 
 
-def _spec(run: Run) -> GateResult:
-    path = run.feature or run.root / "spec.feature"
-    problems = spec.check(path, run.root)
-    count = len(spec.parse(path.read_text()).scenarios)
-    summary = f"spec: {count} scenario(s), {len(problems)} problem(s)"
-    return GateResult("spec", not problems, summary, tuple(problems), {"scenarios": count, "problems": len(problems)})
-
-
 def _check(run: Run) -> list[GateResult]:
     skipped = GateResult("arch", not run.policy.require_arch, "arch: skipped (no layers configured)")
     return [_arch(run) if run.cfg.layers else skipped, _clean(run), _exclusions(run)]
@@ -128,10 +117,9 @@ GATES: dict[str, Callable[[Run], list[GateResult]]] = {
     "clean": lambda run: [_clean(run)],
     "harden": lambda run: [_harden(run)],
     "exclusions": lambda run: [_exclusions(run)],
-    "spec": lambda run: [_spec(run)],
     "check": _check,
 }
-COMMANDS = ("init", "stamp", "pin", "run", "diagram")
+COMMANDS = ("init", "stamp", "pin", "run")
 SandboxFactory = Callable[[Path, Config, Policy], Sandbox]
 MAKE_SANDBOX: SandboxFactory = backends.gate_sandbox
 
@@ -151,7 +139,6 @@ OPTIONS: tuple[tuple[str, dict[str, Any]], ...] = (
     ("--source", {"type": Path, "metavar": "DIR", "help": "git checkout the artifacts come from (default: ROOT)"}),
     ("--policy", {"type": Path, "metavar": "FILE", "help": "policy file (default: ~/.config/gauntlet/policy.toml)"}),
     ("--json", {"type": Path, "metavar": "FILE", "help": "also write the gate results as JSON"}),
-    ("--feature", {"type": Path, "metavar": "FILE", "help": "spec: the Gherkin file (default: ROOT/spec.feature)"}),
     ("--report", {"type": Path, "metavar": "FILE", "help": "also write an EVIDENCE.md report"}),
     ("--out", {"type": Path, "metavar": "DIR", "help": "run: where artifacts are written (default: ROOT/.gauntlet)"}),
     ("--sandbox", {"choices": SANDBOXES, "help": "run: where project code runs (default: the policy's, else local)"}),
@@ -271,7 +258,7 @@ def _build_run(args: argparse.Namespace, pol: Policy) -> Run:
     art = args.artifacts or args.out or (last_run if use_last else args.root)
     source = args.source or args.root
     pol = _flagged(pol, args.sandbox)
-    return Run(args.root, art, source, policy.apply(raw, pol), _scope(args, source, raw.language), pol, args.feature)
+    return Run(args.root, art, source, policy.apply(raw, pol), _scope(args, source, raw.language), pol)
 
 
 def _init(args: argparse.Namespace) -> int:
@@ -291,9 +278,6 @@ def _dispatch(args: argparse.Namespace) -> int:
     run = _build_run(args, pol)
     if args.gate == "stamp":
         return _stamp(run)
-    if args.gate == "diagram":
-        print(diagram.render(run.cfg.layers, _arch_result(run).edges), end="")
-        return 0
     results = _run_pipeline(run) if args.gate == "run" else GATES[args.gate](run)
     code = _emit(results)
     _write_outputs(run, args, results)

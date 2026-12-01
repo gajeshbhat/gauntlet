@@ -15,7 +15,6 @@ from gauntlet.policy import Policy
 from gauntlet.report import render
 from gauntlet.results import GateResult
 from gauntlet.snapshot import snapshot
-from gauntlet.spec import parse
 
 
 # ---- the commands that run in the sandbox
@@ -71,7 +70,7 @@ Generated 2026-10-16T12:00:00+00:00 by gauntlet {version("gauntlet-core")}.
 - The gates measure the code against the configured constraints; they cannot show those constraints are complete.
 - Tests can forge coverage or mutation results; a sandbox protects the host, not the numbers.
 - Mutation testing samples the mutants its tool generates; a surviving or missing mutant is no proof either way.
-- A human should read the spec the tests encode, not only this report.
+- A human should review the code and its tests, not only this report.
 
 ## Reproduce
 
@@ -134,23 +133,6 @@ def test_exclusions_result_shape(tmp_path: Path, lax: Path) -> None:
     ]
 
 
-def test_spec_result_shape(tmp_path: Path, lax: Path) -> None:
-    (tmp_path / "gauntlet.toml").write_text('language = "fake"\n')
-    (tmp_path / "test_x.py").write_text("def test_it(): pass\n")
-    (tmp_path / "spec.feature").write_text(
-        "Feature: f\n  @test(test_x.py::test_it)\n  Scenario: s\n    When a\n    Then b\n"
-    )
-    assert run_json(tmp_path, lax, "spec", str(tmp_path)) == [
-        {
-            "gate": "spec",
-            "ok": True,
-            "summary": "spec: 1 scenario(s), 0 problem(s)",
-            "findings": [],
-            "stats": {"scenarios": 1, "problems": 0},
-        }
-    ]
-
-
 def test_arch_with_layers_matching_nothing_message(
     tmp_path: Path, lax: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -193,34 +175,3 @@ def test_snapshot_limits_are_exact(tmp_path: Path) -> None:
         snapshot(repo, tmp_path / "bad1", max_bytes=19, max_files=2)
     with pytest.raises(ValueError, match="more than 1 files"):
         snapshot(repo, tmp_path / "bad2", max_bytes=20, max_files=1)
-
-
-# ---- spec parser vocabulary
-@pytest.mark.parametrize("keyword", ["Scenario", "Example", "Scenario Outline", "Scenario Template"])
-def test_every_scenario_keyword_is_understood(keyword: str) -> None:
-    feature = parse(f"Feature: x\n  {keyword}: with: colon\n    When a\n    Then b\n")
-    assert feature.problems == ()
-    assert [s.name for s in feature.scenarios] == ["with: colon"]
-    assert feature.scenarios[0].outline is keyword.startswith("Scenario ")
-
-
-def test_examples_and_scenarios_keywords() -> None:
-    for keyword in ("Examples", "Scenarios"):
-        text = (
-            f"Feature: x\n  Scenario Outline: o\n    When <a>\n    Then b\n    {keyword}:\n      | a |\n      | 1 |\n"
-        )
-        assert parse(text).scenarios[0].examples == (("a",), ("1",))
-
-
-def test_feature_name_may_contain_colons_and_first_name_wins() -> None:
-    assert parse("Feature: a: b\n").name == "a: b"
-
-
-def test_star_steps_repeat_the_previous_keyword() -> None:
-    feature = parse("Feature: x\n  Scenario: s\n    When a\n    * b\n    Then c\n")
-    assert [k for k, _ in feature.scenarios[0].steps] == ["When", "When", "Then"]
-
-
-def test_a_new_scenario_resets_the_step_keyword() -> None:
-    feature = parse("Feature: x\n  Scenario: s\n    Then a\n  Scenario: t\n    And b\n")
-    assert feature.scenarios[1].steps == (("Given", "b"),)

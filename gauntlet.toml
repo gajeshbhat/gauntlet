@@ -10,8 +10,6 @@ order = [
   "gauntlet.backends",
   "gauntlet.openshell",
   "gauntlet.sandbox",
-  "gauntlet.spec",
-  "gauntlet.diagram",
   "gauntlet.scaffold",
   "gauntlet.report",
   "gauntlet.clean",
