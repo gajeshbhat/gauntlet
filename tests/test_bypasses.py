@@ -260,6 +260,32 @@ def test_a_test_that_fails_without_a_bug_never_catches_one(gauntlet: Gauntlet, f
     assert score and float(score[1]) <= 9.1, output
 
 
+# A library that keeps threads, as many do: in a process forked after they started, they are gone, and it waits forever.
+THREADS = {
+    "src/app/pool.py": "from concurrent.futures import ThreadPoolExecutor\n\nPOOL = ThreadPoolExecutor(1)\n\n\n"
+    "def call(function, *args):\n    return POOL.submit(function, *args).result()\n",
+    "src/app/risky.py": f"from app.pool import call\n\n\ndef grade(score):\n    return call(pick, score)\n\n\n{RISKY.replace('grade', 'pick')}",
+}
+
+
+def test_threads_neither_catch_bugs_nor_fail_good_tests(gauntlet: Gauntlet) -> None:
+    code, output = gauntlet({**THREADS, "tests/test_app.py": WEAK})
+    assert code == 1
+    score = re.search(r"mutation score ([\d.]+)% < 90%", output)
+    assert score and float(score[1]) < 60, output  # some mutants of the plumbing crash; none in pick is caught
+    assert len(re.findall(r"x_pick__mutmut_\d+: survived", output)) == 10, output
+    code, output = gauntlet({**THREADS, "tests/test_app.py": STRONG})
+    assert code == 0, output
+    assert "suspicious" not in output
+
+
+def test_a_test_that_only_fails_under_mutmut_is_left_out_and_named(gauntlet: Gauntlet) -> None:
+    odd = "\n\ndef test_where():\n    import app.risky\n\n    assert 'mutants' not in app.risky.__file__\n"
+    code, output = gauntlet({"tests/test_app.py": STRONG + odd})
+    assert code == 0, output
+    assert "deselected tests/test_app.py::test_where" in output
+
+
 def test_repo_coverage_threshold_cannot_kill_mutants(gauntlet: Gauntlet) -> None:
     """A run of one test that misses --cov-fail-under exits non-zero, which mutmut takes for a caught mutant."""
     addopts = '[tool.pytest.ini_options]\naddopts = "--cov=app --cov-fail-under=1"\n'

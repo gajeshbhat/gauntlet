@@ -39,10 +39,13 @@ class Step:
 # Every mutmut command runs through this: `OWNED_MUTMUT <src> <count> <file>... <mutmut arguments>`. The repository's
 # own mutmut settings could skip code or turn every mutant into a timeout, so none is read; mutmut mutates exactly the
 # files listed. Everything else is only copied, so that tests find their data.
-# A failing test, or one that times out, only catches a mutant if it passes without one. So the first time a mutant
-# needs a set of tests, that set first runs on the unchanged code: the same way, with the same limits and order, and
-# twice at once, because mutants run in parallel. If it fails, or pytest cannot find the tests, its mutants are
-# `suspicious`, which is not caught.
+# A failing test, or one that times out, only catches a mutant if it passes without one. So before the first mutant,
+# each set of tests that mutants need runs on the unchanged code (no mutant has the name it runs under): with the same
+# limits and order, and twice at once, because mutants run in parallel. If it fails, or pytest cannot find the tests,
+# its mutants are `suspicious`, which is not caught.
+# Each run is forked from a process that has run no test. mutmut's default forks from one that has run them all: a
+# library's threads are gone there, so whatever waits for them hangs, which would count as caught.
+# The first runs of the whole suite happen in a child too, which would take their output with it: RUN_MUTMUT needs it.
 # Pinned with mutmut: it replaces private functions, and stops if one is gone.
 OWNED_MUTMUT = """
 import glob, os, sys
@@ -54,30 +57,60 @@ values = {
     "source_paths": sorted({f.split("/")[0] for f in files}) if src == "." else [src],
     "only_mutate": [glob.escape(f) for f in files],
     "also_copy": sorted(set(os.listdir()) - {".git", ".venv", ".gauntlet-out", "mutants"}),
+    "process_isolation": "forkserver",
 }
 configuration._config_reader = lambda: values.get
+from math import ceil
 from mutmut.runners.harness import BadTestExecutionCommandsException, PytestRunner
-from mutmut.workers.isolation import ForkRunner, MutantResult
-submit, run_tests, passes = ForkRunner.submit, PytestRunner.run_tests, {}
+from mutmut.state import state
+from mutmut.workers.isolation import ForkServerRunner, MutantResult
+startup, submit, run_tests = ForkServerRunner.startup, ForkServerRunner.submit, PytestRunner.run_tests
 SUSPICIOUS = 35
+failing = set()
 def run_tests_or_suspicious(self, **kwargs):
     try:
         return run_tests(self, **kwargs)
     except BadTestExecutionCommandsException:
         return SUSPICIOUS
-def submit_if_tests_pass(self, mutant, tests, *limits):
-    tests = sorted(tests)
-    key = tuple(tests)
-    if tests and key not in passes:
-        control = ForkRunner(2, self.test_runner)
+def in_order(tests):
+    return tuple(sorted(tests, key=lambda test: (state().duration_by_test[test], test)))
+def startup_with_controls(self):
+    startup(self)
+    config, controls = configuration.config(), {}
+    def drain(most):
+        while self.pending_count() > most:
+            result = self.wait_for_result()
+            if result.exit_code:
+                failing.add(controls[result.mutant_name])
+    for tests in sorted({in_order(tests) for tests in state().tests_by_mangled_function_name.values() if tests}):
+        drain(max(0, self.max_workers - 2))
+        estimate = sum(state().duration_by_test[test] for test in tests)
+        limit = ceil((estimate + config.timeout_constant) * config.timeout_multiplier * 2)
         for _ in range(2):
-            submit(control, "", tests, *limits)
-        passes[key] = not any([os.waitpid(pid, 0)[1] for pid in control._running])
-    if not tests or passes[key]:
-        submit(self, mutant, tests, *limits)
-    else:
+            name = f"gauntlet-control-{len(controls)}"
+            controls[name] = tests
+            submit(self, name, list(tests), limit, estimate)
+    drain(0)
+def submit_if_tests_pass(self, mutant, tests, *limits):
+    tests = in_order(tests)
+    if tests in failing:
         self._no_tests_results.append(MutantResult(mutant, SUSPICIOUS, 0.0))
-PytestRunner.run_tests, ForkRunner.submit = run_tests_or_suspicious, submit_if_tests_pass
+    else:
+        submit(self, mutant, list(tests), *limits)
+def with_output(run):
+    def wrapped(self, operation):
+        def shown(runner):
+            try:
+                return operation(runner)
+            finally:
+                caught = getattr(getattr(sys.stdout, "catcher", None), "strings", ())
+                print(*caught, sep="", file=sys.__stdout__, flush=True)
+        return run(self, shown)
+    return wrapped
+ForkServerRunner._run_in_child = with_output(ForkServerRunner._run_in_child)
+ForkServerRunner._exit_code_from_child = with_output(ForkServerRunner._exit_code_from_child)
+PytestRunner.run_tests = run_tests_or_suspicious
+ForkServerRunner.startup, ForkServerRunner.submit = startup_with_controls, submit_if_tests_pass
 from mutmut.__main__ import cli
 cli()
 """.strip()

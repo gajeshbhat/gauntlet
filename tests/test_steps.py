@@ -42,8 +42,11 @@ class PytestRunner:
 """
 FAKE_ISOLATION = """
 class MutantResult: ...
-class ForkRunner:
+class ForkServerRunner:
+    def startup(self): ...
     def submit(self, mutant, tests, *limits): ...
+    def _run_in_child(self, operation): ...
+    def _exit_code_from_child(self, operation): ...
 """
 
 
@@ -51,7 +54,7 @@ def _owned(tmp_path: Path, configuration: str, *argv: str) -> subprocess.Complet
     package, project = tmp_path / "lib" / "mutmut", tmp_path / "project"
     package.mkdir(parents=True)
     files = {"__init__.py": "", "configuration.py": configuration, "__main__.py": FAKE_CLI}
-    files |= {"runners/harness.py": FAKE_HARNESS, "workers/isolation.py": FAKE_ISOLATION}
+    files |= {"runners/harness.py": FAKE_HARNESS, "workers/isolation.py": FAKE_ISOLATION, "state.py": "state = None\n"}
     for name, text in files.items():
         (package / name).parent.mkdir(exist_ok=True)
         (package / name).write_text(text)

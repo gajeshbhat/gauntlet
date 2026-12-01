@@ -33,8 +33,9 @@ It all happens in one process (`cli._run`). No report is read from an earlier ru
 ## The mutmut override
 
 mutmut has no option to ignore the repo's settings, and takes any test failure for a caught bug. So `OWNED_MUTMUT` in
-`steps.py` replaces three of its private functions. `_config_reader` gets the exact list of files to mutate.
-`ForkRunner.submit` and `PytestRunner.run_tests` only let tests that pass without a planted bug catch one. If one is
+`steps.py` replaces some of its private functions. `_config_reader` gets the exact list of files to mutate.
+`ForkServerRunner.startup` and `submit`, and `PytestRunner.run_tests`, only let tests that pass without a planted bug
+catch one. It also makes mutmut start each run from a process that has run no tests, so a library's threads can't hang it. If one is
 missing, the run stops. Before updating the mutmut pin:
 
 - Read the new version's `configuration.py`, `workers/isolation.py`, `runners/harness.py`, `pragma_handling.py` and the rules for code it skips in `file_mutation.py`.
