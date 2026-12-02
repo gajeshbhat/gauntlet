@@ -96,8 +96,13 @@ The sandbox can't see your files, and its only network access is the Python pack
    always written to `.gauntlet/`, so remove `--artifacts`, `--source`, `--out`, `--json`, `--report` and `--feature`.
 5. Expect new failures: repo coverage exclusions and `pragma: no cover` no longer count, indirect imports do, source
    must be UTF-8, and some complexity scores changed. There is no Cosmic Ray and no language plugins.
-6. If you use the Claude Code plugin, update the `gauntlet` marketplace and plugin, then restart Claude Code. The old
-   skill uses commands that no longer exist.
+6. If you use the Claude Code plugin, update it, then restart Claude Code. The old skill uses commands that no longer
+   exist:
+
+   ```sh
+   claude plugin marketplace update gauntlet
+   claude plugin update gauntlet@gauntlet
+   ```
 
 To run tests and checks in separate CI jobs, or use your own toolchain, stay on v0.2. Its saved-result checks can be
 fooled, so don't rely on them as a security control.
