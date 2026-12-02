@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from helpers import tree
 
+from gauntlet import arch
 from gauntlet.arch import check, import_base
 
 LAYERS = ("app.web", "app.service", "app.domain")  # outermost first
@@ -226,3 +227,29 @@ def test_a_flat_layouts_package_can_be_src(tmp_path: Path) -> None:
 def test_src_may_not_leave_the_project(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="escapes the project root"):
         check(tmp_path, "..", LAYERS)
+
+
+def test_the_copy_makes_every_module_importable_as_the_project_would(tmp_path: Path) -> None:
+    tree(tmp_path, {"top.py": "x = 1\n", "app/__init__.py": "y = 2\n", "app/deep/m.py": "z = 3\n", "tests/t.py": ""})
+    copy = tmp_path / "copy"
+    arch._copy(tmp_path, arch._modules(["top.py", "app/__init__.py", "app/deep/m.py", "tests/t.py"], ""), copy)  # pyright: ignore[reportPrivateUsage]
+    files = {p.relative_to(copy).as_posix(): p.read_text() for p in copy.rglob("*") if p.is_file()}
+    assert files == {
+        "top/__init__.py": "x = 1\n",
+        "app/__init__.py": "y = 2\n",
+        "app/deep/__init__.py": "",
+        "app/deep/m.py": "z = 3\n",
+    }
+
+
+def test_a_package_in_src_and_beside_it_is_refused_even_without_an_init_file(tmp_path: Path) -> None:
+    tree(tmp_path, {"src/app/web/v.py": "", "app/deep/other.py": ""})
+    with pytest.raises(ValueError, match="^two sources for the module app: rename one$"):
+        check(tmp_path, "src", ("app.web",))
+
+
+def test_the_errors_name_every_module(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="no such module: app.nope, app.none$"):
+        violations(tmp_path, {}, ("app.web", "app.nope", "app.none"))
+    with pytest.raises(ValueError, match="what is not checked: conftest, tests$"):
+        violations(tmp_path, {"tests/a.py": "", "conftest.py": "", "app/domain/m.py": "import conftest, tests\n"})

@@ -244,3 +244,22 @@ def test_extra_leading_directories_are_only_accepted_where_a_report_legitimately
     assert crap.locate("extra/index.py", ["index.py"]) is None  # a relative path with a prefix: not ours
     assert crap.locate("/home/me/proj/index.py", ["index.py"]) == "index.py"  # a host path outside the container
     assert crap.locate("/home/me/proj/.venv/foo/index.py", ["index.py"]) is None  # a dependency
+
+
+def test_every_function_of_every_file_is_counted(tmp_path: Path) -> None:
+    project(tmp_path, SIMPLE, "a.py")
+    project(tmp_path, SIMPLE + "\n" + SIMPLE.replace("def f", "def g"), "b.py")
+    assert check(tmp_path, {"a.py": {1: 1, 2: 1}, "b.py": {1: 1, 2: 1, 4: 1, 5: 1}}, 8, Scope()).evaluated == 3
+
+
+def test_an_absolute_report_path_is_matched_by_its_end() -> None:
+    assert crap.locate("/home/ci/proj/src/a.py/", ["src/a.py"]) is None
+    assert crap.locate("//home/ci/proj/src/a.py", ["src/a.py"]) == "src/a.py"
+    assert crap.locate("/x/longer/src/a.py", ["src/a.py", "longer/src/a.py"]) == "longer/src/a.py"
+
+
+def test_the_errors_name_what_is_wrong(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"^coverage path 'a.py' matches more than one file: x/a.py, y/a.py$"):
+        crap.locate("a.py", ["y/a.py", "x/a.py"])
+    with pytest.raises(ValueError, match="^the coverage report mentions no source file of this project: wrong report"):
+        check(project(tmp_path), {"elsewhere.py": {1: 1}}, 8, Scope())

@@ -133,3 +133,16 @@ def test_without_a_config_everything_is_a_default_and_src_is_detected(tmp_path: 
 def test_a_project_that_is_not_there_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="nope is not a directory$"):
         load(tmp_path / "nope" / "gauntlet.toml")
+
+
+def test_an_unknown_top_level_key_says_where(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"unknown key\(s\) a, b in the top level$"):
+        load(write(tmp_path, "b = 1\na = 2\n"))
+
+
+@pytest.mark.parametrize("folder", ["tests", "docs", "scripts"])
+def test_a_folder_that_is_not_source_is_never_src(tmp_path: Path, folder: str) -> None:
+    for name in (folder, "app"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "__init__.py").write_text("")
+    assert load(tmp_path / "gauntlet.toml").src == "app"

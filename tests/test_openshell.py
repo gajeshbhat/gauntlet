@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -214,13 +215,26 @@ def stub_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_gateway_sandbox_allows_the_package_index_to_uv_and_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
     stub_sdk(monkeypatch)
     made: Any = openshell.gateway("n", "img:1")
-    assert (made["workspace"], made["name"], made["delete_on_exit"]) == ("default", "n", True)
-    spec = made["spec"]
-    assert spec["template"] == {"image": "img:1"}
-    assert "/dev/shm" in spec["policy"]["filesystem"]["read_write"]  # mutmut's worker pool needs shared memory
-    (pypi,) = spec["policy"]["network_policies"].values()
-    assert [e["host"] for e in pypi["endpoints"]] == ["pypi.org", "files.pythonhosted.org"]
-    assert pypi["binaries"] == [{"path": "/usr/local/bin/uv"}]
+    pypi = {
+        "name": "pypi",
+        "endpoints": [{"host": "pypi.org", "port": 443}, {"host": "files.pythonhosted.org", "port": 443}],
+        "binaries": [{"path": "/usr/local/bin/uv"}],
+    }
+    files = {
+        "include_workdir": True,
+        "read_only": ["/usr", "/lib", "/etc", "/var/log", "/proc", "/dev/urandom"],
+        "read_write": ["/tmp", "/dev/null", "/dev/shm"],  # mutmut's worker pool needs shared memory
+    }
+    assert made == {
+        "workspace": "default",
+        "name": "n",
+        "spec": {
+            "template": {"image": "img:1"},
+            "policy": {"version": 1, "filesystem": files, "network_policies": {"pypi": pypi}},
+        },
+        "delete_on_exit": True,
+        "ready_timeout_seconds": 300,
+    }
 
 
 def test_a_missing_sdk_says_how_to_install_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,3 +259,97 @@ def test_an_sdk_error_once_the_sandbox_runs_is_a_clean_error(
     monkeypatch.setattr(FakeBox, broken, lost)
     with pytest.raises(GauntletError, match="^the OpenShell sandbox failed: stream ended$"):
         box.exec(["true"]) if broken == "exec" else box.remove()
+
+
+def test_each_sandbox_runs_the_image_it_was_given_under_a_name_of_its_own(tmp_path: Path) -> None:
+    seen: list[tuple[str, str]] = []
+
+    def record(name: str, image: str) -> Any:
+        seen.append((name, image))
+        raise GauntletError("stop")
+
+    with pytest.raises(GauntletError):
+        OpenShellSandbox(tmp_path, "img:7", connect=record).ensure()
+    ((name, image),) = seen
+    assert image == "img:7"
+    assert re.fullmatch(r"gauntlet-[0-9a-f]{8}", name)
+
+
+def test_setup_commands_run_from_the_sandbox_home_with_a_time_limit(world: World) -> None:
+    box, fake, root = world
+    box.ensure()
+    setup = [c for c in fake.calls if c["argv"][0] != "sh"]
+    assert [c["argv"] for c in setup] == [
+        ["mkdir", "-p", f"{root}/project"],
+        ["tar", "-xf", f"{root}/gauntlet.tar", "-C", f"{root}/project"],
+        ["rm", "-f", f"{root}/gauntlet.tar"],
+    ]
+    assert {(c["workdir"], c["timeout_seconds"]) for c in fake.calls} == {(str(root), 300)}
+
+
+def test_a_failed_setup_command_says_which_and_why(world: World) -> None:
+    box, fake, _ = world
+    fake.fail = "mkdir"
+    with pytest.raises(GauntletError, match="^mkdir failed in the sandbox: boom$"):
+        box.ensure()
+
+
+def test_base64_with_stray_characters_is_refused_not_skipped(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    box, _, root = world
+    box.ensure()
+    real = box._run  # pyright: ignore[reportPrivateUsage]
+
+    def stray(argv: list[str], stdin: bytes | None = None) -> str:
+        out = real(argv, stdin)
+        return out[:4] + "!" + out[4:] if argv[0] == "dd" else out
+
+    monkeypatch.setattr(box, "_run", stray)
+    (root / "project" / ".gauntlet-out" / "c.json").write_text("{}")
+    with pytest.raises(GauntletError, match="damaged copy"):
+        box.fetch(".gauntlet-out")
+
+
+def test_a_copy_exactly_at_the_size_limit_is_fetched(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    box, _, root = world
+    box.ensure()
+    (root / "project" / ".gauntlet-out" / "c.json").write_text("{}")
+    real = box._run  # pyright: ignore[reportPrivateUsage]
+    sizes: list[int] = []
+
+    def measure(argv: list[str], stdin: bytes | None = None) -> str:
+        out = real(argv, stdin)
+        if argv[0] == "stat":
+            sizes.append(int(out))
+        return out
+
+    monkeypatch.setattr(box, "_run", measure)
+    monkeypatch.setattr(openshell, "MAX_FETCH", 10**9)
+    box.fetch(".gauntlet-out")
+    monkeypatch.setattr(openshell, "MAX_FETCH", sizes[0])
+    box.fetch(".gauntlet-out")
+    monkeypatch.setattr(openshell, "MAX_FETCH", sizes[0] - 1)
+    with pytest.raises(GauntletError, match="too big"):
+        box.fetch(".gauntlet-out")
+
+
+@pytest.mark.parametrize("leftover", ["file", "link to a file", "link to a folder", "nothing"])
+def test_whatever_was_there_is_replaced_and_nothing_outside_is_touched(
+    world: World, tmp_path: Path, leftover: str
+) -> None:
+    box, _, root = world
+    box.ensure()
+    (root / "project" / ".gauntlet-out" / "c.json").write_text("{}")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    here = box.project / ".gauntlet-out"
+    shutil.rmtree(here)
+    if leftover == "file":
+        here.write_text("x")
+    elif leftover == "link to a file":
+        here.symlink_to(outside / "keep.txt")
+    elif leftover == "link to a folder":
+        here.symlink_to(outside)
+    box.fetch(".gauntlet-out")
+    assert (here / "c.json").read_text() == "{}" and not here.is_symlink()
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"] and (outside / "keep.txt").read_text() == "keep"

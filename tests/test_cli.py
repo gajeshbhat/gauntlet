@@ -148,7 +148,7 @@ def test_the_mutation_floor_is_enforced(root: Path, capsys: Out, write_policy: W
 
 def test_a_scope_that_touches_no_function_is_an_error(root: Path, capsys: Out) -> None:
     assert main(["run", str(root), "--only", "mod.py:500-600"]) == 2
-    assert "no functions were evaluated: the scope touches none" in capsys.readouterr().err
+    assert capsys.readouterr().err.endswith("gauntlet: no functions were evaluated: the scope touches none\n")
 
 
 def answering(reply: Callable[[Sequence[str], ExecResult], ExecResult]) -> Callable[[Path, Policy], RunSandbox]:
@@ -363,7 +363,7 @@ def test_the_policy_picks_the_sandbox(tmp_path: Path) -> None:
     box = cli.gate_sandbox(tmp_path, Policy())
     assert isinstance(box, LocalSandbox) and box.project_dir == str(tmp_path)
     isolated = cli.gate_sandbox(tmp_path, Policy(sandbox="openshell"))
-    assert isinstance(isolated, OpenShellSandbox) and isolated.image == IMAGE
+    assert isinstance(isolated, OpenShellSandbox) and (isolated.image, isolated.project) == (IMAGE, tmp_path)
 
 
 def test_a_local_run_says_once_that_project_code_runs_here(root: Path, capsys: Out) -> None:
@@ -455,3 +455,43 @@ def test_tests_left_out_of_the_mutation_run_are_in_the_evidence(root: Path, monk
     monkeypatch.setattr(cli, "MAKE_SANDBOX", sandbox_factory())
     assert main(["run", str(root)]) == 0
     assert "Left out" not in (root / ".gauntlet" / "EVIDENCE.md").read_text()
+
+
+def test_pin_keeps_everything_else_in_the_policy(root: Path, write_policy: WritePolicy) -> None:
+    pol = write_policy("crap_ceiling = 6\nmax_unmutated = 2\nrequire_arch = true\n")
+    assert main(["pin", str(root), "--policy", str(pol)]) == 0
+    kept = cli.policy.load(pol)
+    assert (kept.crap_ceiling, kept.max_unmutated, kept.require_arch) == (6, 2, True)
+    assert str(root.resolve() / "gauntlet.toml") in kept.pins
+
+
+def test_the_help_says_what_each_command_and_option_is_for(capsys: Out) -> None:
+    for argv in (["--help"], ["run", "--help"], ["pin", "--help"]):
+        with pytest.raises(SystemExit):
+            main(argv)
+    out = " ".join(capsys.readouterr().out.split())
+    for text in (
+        "pin record the reviewed gauntlet.toml in the policy",
+        "run run the tests and mutation testing, and judge the results",
+        "root the git checkout (default: here)",
+        "--policy FILE policy file (default: ~/.config/gauntlet/policy.toml)",
+        "--only PATH[:LO-HI] limit to a file, directory/ or line range",
+        "--changed [REF] limit to the lines that differ from REF (default HEAD: your uncommitted work)",
+        "--sandbox {local,openshell} where project code runs (default: the policy's, else local)",
+    ):
+        assert text in out, text
+
+
+def test_the_notices_and_reports_are_exact(root: Path, capsys: Out) -> None:
+    (root / "gauntlet.toml").unlink()
+    assert main(["run", str(root)]) == 0
+    err = capsys.readouterr().err
+    assert err.startswith(
+        "gauntlet: mutating the code under '.'\n"
+        'note: project code runs on this machine; for isolation set sandbox = "openshell" in the policy '
+        "or pass --sandbox openshell\n"
+    )
+    assert (
+        "- gauntlet.toml sha256: `none (no gauntlet.toml: defaults)`"
+        in (root / ".gauntlet" / "EVIDENCE.md").read_text()
+    )

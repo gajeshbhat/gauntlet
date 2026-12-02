@@ -260,3 +260,22 @@ def test_replaced_and_grafted_commits_do_not_move_the_base(repo: Path) -> None:
     (repo / ".git" / "info").mkdir(exist_ok=True)
     (repo / ".git" / "info" / "grafts").write_text(f"{new} {new}\n")
     assert entries(repo, "HEAD~1") == [("/m.py", (1, 1))]
+
+
+def test_old_text_with_carriage_returns_is_compared_line_by_line(repo: Path) -> None:
+    (repo / "m.py").write_bytes(b"x = 1\ry = 2\r\nz = 3\r")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "cr", "--no-gpg-sign")
+    (repo / "m.py").write_text("x = 1\ny = 2\nz = 4\n")
+    assert entries(repo, "HEAD") == [("/m.py", (3, 3))]
+
+
+def test_a_base_with_two_meanings_is_refused_with_how_to_say_which(repo: Path) -> None:
+    old, new = commits(repo)
+    git(repo, "update-ref", "refs/heads/trunk", old)
+    git(repo, "update-ref", "refs/tags/trunk", new)
+    message = (
+        "^--changed: more than one ref is called 'trunk': use refs/heads/..., refs/remotes/... or a full commit id$"
+    )
+    with pytest.raises(ValueError, match=message):
+        entries(repo, "trunk")

@@ -324,3 +324,55 @@ def test_coverage_is_given_gauntlets_configuration_before_anything_runs(repo: Pa
     factory, _ = make(behave)
     runner.produce(repo, Config(), factory)
     assert seen == ["[run]\ndata_file = .gauntlet-out/.coverage\n[report]\nexclude_lines =\n    (?!)\n"]
+
+
+def test_the_steps_are_told_where_the_project_and_its_output_are(repo: Path) -> None:
+    factory, made = make(python_behaviour)
+    runner.produce(repo, Config(), factory)
+    argv = made[0].calls[0][0]
+    inner = made[0].project_dir
+    assert f"--cov-report=json:{inner}/.gauntlet-out/coverage.json" in argv
+    assert argv[argv.index("--project") + 1] == inner
+
+
+def test_each_step_gets_its_own_environment_and_time_limit(repo: Path) -> None:
+    factory, made = make(python_behaviour)
+    runner.produce(repo, Config(), factory)
+    tests, mutation, results = [c for c in made[0].calls if c[0][0] != "rm"]
+    env = {"SETUPTOOLS_SCM_PRETEND_VERSION": "0.0.0"}
+    assert [(c[1], c[2]) for c in (tests, mutation, results)] == [(env, 3600), (env, 7200), (env, 1800)]
+
+
+def test_every_test_left_out_is_on_a_line_of_its_own(repo: Path) -> None:
+    def deselect(argv: Sequence[str], project: Path) -> ExecResult:
+        if RUN_MUTMUT in argv:
+            return ExecResult(0, "", "deselected a\ndeselected b\n")
+        return python_behaviour(argv, project)
+
+    factory, _ = make(deselect)
+    assert runner.produce(repo, Config(), factory)["left-out-tests.txt"] == b"deselected a\ndeselected b\n"
+
+
+def test_a_report_exactly_at_the_size_limit_is_accepted(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "MAX_ARTIFACT_BYTES", len(b"p.x_a__mutmut_1: killed\n"))
+    factory, _ = make(python_behaviour)
+    assert runner.produce(repo, Config(), factory)
+
+
+def test_an_oversized_written_report_is_named(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def large(argv: Sequence[str], project: Path) -> ExecResult:
+        done = python_behaviour(argv, project)
+        if "--cov-branch" in argv:
+            (project / runner.OUT_DIR / "coverage.json").write_text("{}" + " " * 98)
+        return done
+
+    monkeypatch.setattr(runner, "MAX_ARTIFACT_BYTES", 50)  # the captured report, 24 bytes, fits
+    factory, _ = make(large)
+    with pytest.raises(ValueError, match=r"^coverage\.json is 100 bytes, over the 50 byte limit$"):
+        runner.produce(repo, Config(), factory)
+
+
+def test_every_missing_report_is_named(repo: Path) -> None:
+    factory, _ = make(lambda argv, project: ExecResult(0, "", ""))
+    with pytest.raises(ValueError, match=r"^the sandbox did not produce coverage\.json, mutmut-results\.txt$"):
+        runner.produce(repo, Config(), factory)

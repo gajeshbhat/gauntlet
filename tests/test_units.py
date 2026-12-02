@@ -131,3 +131,17 @@ def test_definitions_nested_too_deep_are_an_error(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(module, "_definitions", too_deep)
     with pytest.raises(ValueError, match="^RecursionError$"):
         module.definitions("x = 1\n")
+
+
+def test_equal_definitions_are_numbered_in_order() -> None:
+    found = module.definitions("f = lambda: 1\ng = lambda: 2\ndef h(): ...\n")
+    assert [(key, lo) for key, (_, lo, _) in found.items()] == [
+        (("Lambda", (), 1), 1),
+        (("Lambda", (), 2), 2),
+        (("FunctionDef", ("h",), 1), 3),
+    ]
+
+
+def test_a_syntax_error_says_on_which_line() -> None:
+    with pytest.raises(ValueError, match=r"^SyntaxError on line 2 \(gauntlet itself runs on Python 3\.\d+\)$"):
+        units("x = 1\ndef (\n")

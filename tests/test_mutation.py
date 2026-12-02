@@ -227,3 +227,9 @@ def test_a_caught_mutant_in_a_test_never_raises_the_score_but_a_survivor_lowers_
 def test_a_name_that_only_contains_test_is_ordinary_code() -> None:
     where = {"m.x_f": ("src/contest/testing_latest.py", 1, 2)}
     assert check("m.x_f__mutmut_1: killed\n", where, Scope()).pct == 100.0
+
+
+def test_the_functions_of_every_mutated_file_are_placed(tmp_path: Path) -> None:
+    a = write(tmp_path, "src/app/a.py", "def f():\n    return 1\n")
+    b = write(tmp_path, "src/app/b.py", "class B:\n    @staticmethod\n    def g():\n        return 2\n")
+    assert places(tmp_path, [a, b]) == {"app.a.x_f": (a, 1, 2), "app.b.xǁBǁg": (b, 3, 4)}

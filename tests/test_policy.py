@@ -257,3 +257,21 @@ def test_a_pinned_config_may_not_be_a_link_even_to_the_same_text(tmp_path: Path)
         policy.check_pin(pinned, config)
     with pytest.raises(ValueError, match=r"gauntlet\.toml is a symlink"):
         policy.pin(pinned, config, tmp_path / "policy.toml")
+
+
+def test_a_repo_may_set_exactly_the_policys_limits() -> None:
+    p = policy.Policy(crap_ceiling=7, mutation_floor=93)
+    tight = policy.apply(cfg(crap_max=7, mutation_min=93, explicit=frozenset({"crap", "mutation"})), p)
+    assert (tight.crap_max, tight.mutation_min) == (7, 93)
+
+
+def test_unknown_keys_are_all_named(write_policy: Callable[[str], Path]) -> None:
+    with pytest.raises(ValueError, match=r"unknown key\(s\) a, b$"):
+        policy.load(write_policy("b = 1\na = 2\n"))
+
+
+def test_pin_creates_the_folders_of_a_new_policy(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    path = tmp_path / "x" / "y" / "policy.toml"
+    policy.pin(policy.Policy(), config, path)
+    assert sorted(p.name for p in path.parent.iterdir()) == ["policy.toml"]
