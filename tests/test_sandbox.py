@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 from pathlib import Path
@@ -68,3 +69,27 @@ def test_ensure_fetch_and_remove_have_nothing_to_do(tmp_path: Path) -> None:
     box.fetch(".")
     box.remove()
     assert tmp_path.exists()
+
+
+def test_output_that_is_not_text_is_still_returned(tmp_path: Path) -> None:
+    done = LocalSandbox(tmp_path).exec(["sh", "-c", "printf 'a\\377b'; printf 'c\\376' >&2"])
+    assert (done.code, done.stdout, done.stderr) == (0, "a\ufffdb", "c\ufffd")
+
+
+def test_a_command_waiting_for_input_gets_none(tmp_path: Path) -> None:
+    """Our own stdin is an open pipe here: a command that inherited it would wait for it until the time limit."""
+    read, write = os.pipe()
+    saved = os.dup(0)
+    os.dup2(read, 0)
+    try:
+        done = LocalSandbox(tmp_path).exec(["sh", "-c", "cat; echo done"], timeout=3)
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read, write):
+            os.close(fd)
+    assert (done.code, done.stdout) == (0, "done\n")
+
+
+def test_a_timed_out_command_returns_no_output(tmp_path: Path) -> None:
+    done = LocalSandbox(tmp_path).exec(["sh", "-c", "echo partial; sleep 30"], timeout=1)
+    assert (done.code, done.stdout, done.stderr) == (124, "", "timed out after 1s")

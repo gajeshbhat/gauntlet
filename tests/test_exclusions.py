@@ -36,7 +36,10 @@ def test_what_mutmut_ignores_does_not_count(tmp_path: Path, line: str) -> None:
     assert pragmas(tmp_path, Scope()) == ([], [])
 
 
-@pytest.mark.parametrize("tail", ["block", "start", "end", ": block", "block, because", ":  start of it"])
+@pytest.mark.parametrize(
+    "tail",
+    ["block", "start", "end", ": block", "block, because", ":  start of it", "block, a, b", "block (no mutate x)"],
+)
 def test_a_pragma_that_hides_more_than_its_line_is_a_region(tmp_path: Path, tail: str) -> None:
     tree(tmp_path, {"a.py": f"# pragma: no mutate {tail}\n"})
     assert pragmas(tmp_path, Scope()) == ([], [f"a.py:1: # pragma: no mutate {tail}"])
@@ -90,3 +93,9 @@ def test_sources_python_cannot_read_are_errors(tmp_path: Path) -> None:
     tree(tmp_path, {"bad.py": "x = (\n"})
     with pytest.raises(ValueError, match=r"^cannot analyse bad\.py: TokenError$"):
         pragmas(tmp_path, Scope())
+
+
+@pytest.mark.parametrize("tail", ["", ":", "because, block", "x (no mutate block)"])
+def test_a_line_pragma_is_not_a_region_whatever_follows(tmp_path: Path, tail: str) -> None:
+    tree(tmp_path, {"a.py": f"x = 1  # pragma: no mutate{tail}\n"})
+    assert len(pragmas(tmp_path, Scope())[0]) == 1
