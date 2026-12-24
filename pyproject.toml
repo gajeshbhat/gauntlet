@@ -8,25 +8,25 @@ authors = [
 ]
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["grimp==3.20"]
+dependencies = ["grimp==3.21"]
 
 [project.optional-dependencies]
-openshell = ["openshell==0.1.10"]
+openshell = ["openshell==0.1.13"]
 
 [project.scripts]
 gauntlet = "gauntlet.cli:main"
 
 [build-system]
-requires = ["uv_build>=0.13.10,<0.14.0"]
+requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "openshell==0.1.10",
+    "openshell==0.1.13",
     "pyright>=1.1.414",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
-    "ruff>=0.17.1",
+    "ruff>=0.17.8",
 ]
 
 [tool.ruff]
